@@ -122,9 +122,11 @@ def simulate_segment(g, entry_bps, p):
     okx_bid_sz, okx_ask_sz = g["okx_bid_sz_usd"].to_numpy(), g["okx_ask_sz_usd"].to_numpy()
     bg_bid_sz, bg_ask_sz = g["bitget_bid_sz_usd"].to_numpy(), g["bitget_ask_sz_usd"].to_numpy()
 
+    stop = p.get("stop_loss_bps", 50)
+    sane = np.abs(basis) <= p.get("max_basis_bps", 200)   # 两边价格差太多（可能不是同一个币）不开仓
     idx = np.arange(n)
-    candA = idx[(s_ob - mu >= entry_bps) & (idx >= warm) & (idx < n - 1 - L)]
-    candB = idx[(s_bo + mu >= entry_bps) & (idx >= warm) & (idx < n - 1 - L)]
+    candA = idx[(s_ob - mu >= entry_bps) & sane & (idx >= warm) & (idx < n - 1 - L)]
+    candB = idx[(s_bo + mu >= entry_bps) & sane & (idx >= warm) & (idx < n - 1 - L)]
     exitA = idx[basis <= mu]
     exitB = idx[basis >= mu]
 
@@ -141,7 +143,13 @@ def simulate_segment(g, entry_bps, p):
         e = i + L                                     # 实际开仓位置
         trig = first_ge(ex, e + 1)
         cut = int(np.searchsorted(t_ms, t_ms[e] + max_hold))
-        j_trig = min(x for x in (trig, cut, n - 1) if x is not None)
+        stop_i = None
+        if stop > 0:                                  # 止损：按当时价格平仓的毛利 ≤ −stop
+            end = min(cut, n - 1)
+            close_arr, open_v = (s_bo, s_ob[e]) if d == "A" else (s_ob, s_bo[e])
+            k = np.flatnonzero(close_arr[e + 1:end + 1] <= -stop - open_v)
+            stop_i = e + 1 + int(k[0]) if k.size else None
+        j_trig = min(x for x in (trig, cut, stop_i, n - 1) if x is not None)
         j = min(j_trig + L, n - 1)                    # 实际平仓位置
         if d == "A":
             gross = s_ob[e] + s_bo[j]

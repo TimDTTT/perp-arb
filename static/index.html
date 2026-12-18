@@ -203,6 +203,8 @@
         <label>均值半衰期 分钟<input type="number" data-k="backtest.mean_halflife_min"></label>
         <label>预热 分钟<input type="number" data-k="backtest.warmup_min"><span class="h">启动后多久才开始交易</span></label>
         <label>最长持仓 分钟<input type="number" data-k="backtest.max_hold_min"></label>
+        <label>止损 bps<input type="number" step="1" data-k="backtest.stop_loss_bps"><span class="h">按当前价平仓的价差亏损超过这个值就平仓，0 = 不止损</span></label>
+        <label>价格异常 bps<input type="number" step="10" data-k="backtest.max_basis_bps"><span class="h">两边价差超过这个值时暂停开仓</span></label>
         <label>行情过期 ms<input type="number" data-k="backtest.stale_ms"><span class="h">超过这个时间没更新就不交易</span></label>
         <label>回测时间网格 ms<input type="number" data-k="backtest.grid_ms"></label>
         <label>回测最少数据 小时<input type="number" data-k="backtest.min_hours"><span class="h">少于这个时长的品种标"数据不足"</span></label>

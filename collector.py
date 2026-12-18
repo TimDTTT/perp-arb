@@ -309,27 +309,37 @@ async def report_loop(stats, rec, every_s=60):
         stats.n.clear()
 
 
-def discover_symbols(min_volume_usd=3e6, max_symbols=60, exclude=(), include=()):
+def discover_symbols(min_volume_usd=3e6, max_symbols=60, exclude=(), include=(), max_price_diff=0.02):
     """
     自动选币：两个交易所都有 USDT 永续，且两边 24h 成交额都 ≥ min_volume_usd。
     按较小一边的成交额从高到低排，取前 max_symbols 个；include 里的币只要两边都有就一定加入。
+    两边最新价相差超过 max_price_diff（默认 2%）的排除：大概率不是同一个币，或合约单位不同。
     返回 (品种列表, {品种: 较小一边的 24h 成交额 USD})
     """
-    ov = {}
+    ov, op = {}, {}
     for x in http_json(f"{OKX_REST}/api/v5/market/tickers?instType=SWAP")["data"]:
         if x["instId"].endswith("-USDT-SWAP"):
             try:
-                ov[x["instId"].split("-")[0]] = float(x["volCcy24h"]) * float(x["last"])
+                s = x["instId"].split("-")[0]
+                ov[s] = float(x["volCcy24h"]) * float(x["last"])
+                op[s] = float(x["last"])
             except (KeyError, TypeError, ValueError):
                 pass
-    bv = {}
+    bv, bp = {}, {}
     for x in http_json(f"{BG_REST}/api/v2/mix/market/tickers?productType=USDT-FUTURES")["data"]:
         if x.get("symbol", "").endswith("USDT"):
             try:
-                bv[x["symbol"][:-4]] = float(x.get("usdtVolume") or x.get("quoteVolume") or 0)
+                s = x["symbol"][:-4]
+                bv[s] = float(x.get("usdtVolume") or x.get("quoteVolume") or 0)
+                bp[s] = float(x.get("lastPr") or x.get("last") or 0)
             except (TypeError, ValueError):
                 pass
-    vol = {s: min(ov[s], bv[s]) for s in ov.keys() & bv.keys()}
+    vol = {}
+    for s in ov.keys() & bv.keys():
+        if op.get(s, 0) > 0 and bp.get(s, 0) > 0 and abs(op[s] / bp[s] - 1) > max_price_diff:
+            log.warning("%s 两边价格对不上（OKX %s / Bitget %s），可能不是同一个币，排除", s, op[s], bp[s])
+            continue
+        vol[s] = min(ov[s], bv[s])
     excl = {e.upper() for e in exclude}
     ranked = sorted((s for s, v in vol.items() if v >= min_volume_usd and s not in excl),
                     key=lambda s: -vol[s])[:max_symbols]

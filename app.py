@@ -36,8 +36,7 @@ class App:
         self.args = args
         self.config_path = os.path.abspath(args.config)
         self.cfg = json.load(open(self.config_path, encoding="utf-8"))
-        self.cfg.setdefault("paper", {"fee_scenario": "双吃单", "default_entry_bps": 25,
-                                      "use_backtest_thresholds": True})
+        apply_defaults(self.cfg)
         self.data_dir = os.path.abspath(args.data or ("data_demo" if args.demo else "data"))
         os.makedirs(self.data_dir, exist_ok=True)
         self.stats = collector.Stats()
@@ -185,6 +184,23 @@ class App:
         return web.json_response({"ok": True})
 
 
+DEFAULTS = {
+    "paper": {"fee_scenario": "双吃单", "default_entry_bps": 25, "use_backtest_thresholds": True},
+    "backtest": {"stop_loss_bps": 50, "max_basis_bps": 200, "min_hours": 24},
+    "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
+}
+
+
+def apply_defaults(c):
+    """旧版本的 config.json 缺少新参数时补上默认值，这样 git pull 后不用手动改配置。"""
+    for sec, vals in DEFAULTS.items():
+        c.setdefault(sec, {})
+        for k, v in vals.items():
+            c[sec].setdefault(k, v)
+    c.setdefault("keep_days", 30)
+    return c
+
+
 def validate_config(c):
     if not isinstance(c.get("symbols"), list) or not c["symbols"]:
         raise ValueError("symbols 必须是非空列表")
@@ -198,7 +214,8 @@ def validate_config(c):
     bt = c["backtest"]
     need = {"grid_ms": (50, 5000), "latency_ms": (0, 10000), "stale_ms": (200, 60000),
             "mean_halflife_min": (1, 1440), "warmup_min": (0, 1440), "max_hold_min": (1, 10080),
-            "notional_usd_per_leg": (10, 10_000_000), "leverage": (1, 20)}
+            "notional_usd_per_leg": (10, 10_000_000), "leverage": (1, 20),
+            "stop_loss_bps": (0, 10000), "max_basis_bps": (10, 100000)}
     for k, (lo, hi) in need.items():
         if not isinstance(bt.get(k), (int, float)) or not lo <= bt[k] <= hi:
             raise ValueError(f"backtest.{k} 应在 {lo}–{hi} 之间")

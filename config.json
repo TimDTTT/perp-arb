@@ -61,7 +61,9 @@
     ],
     "notional_usd_per_leg": 2000,
     "leverage": 2,
-    "min_hours": 24
+    "min_hours": 24,
+    "stop_loss_bps": 50,
+    "max_basis_bps": 200
   },
   "paper": {
     "fee_scenario": "双吃单",

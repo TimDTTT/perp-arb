@@ -70,6 +70,8 @@ class Engine:
         self.warmup_ms = (self.warmup_override_min if self.warmup_override_min is not None
                           else bt["warmup_min"]) * 60_000
         self.max_hold_ms = bt["max_hold_min"] * 60_000
+        self.stop_loss_bps = float(bt.get("stop_loss_bps", 50))
+        self.max_basis_bps = float(bt.get("max_basis_bps", 200))
         self.latency_s = bt["latency_ms"] / 1000
         self.stale_ms = bt["stale_ms"]
         self.notional = bt["notional_usd_per_leg"]
@@ -144,8 +146,8 @@ class Engine:
         if c is None:
             st.cur = None
             return
-        if st.mu is None or t - st.mu_t > 60_000:       # 首次或中断超过 1 分钟：重新预热
-            st.mu, st.mu_t, st.first_t = c["basis"], t, t
+        if st.mu is None or (t - st.mu_t > 60_000 and st.pos is None):   # 首次或中断超过 1 分钟：重新预热
+            st.mu, st.mu_t, st.first_t = c["basis"], t, t                 # （持仓中不重置，避免平仓判断失准）
         else:
             a = 1 - 0.5 ** ((t - st.mu_t) / self.halflife_ms)
             st.mu += a * (c["basis"] - st.mu)
@@ -164,7 +166,7 @@ class Engine:
         warm = t - st.first_t >= self.warmup_ms
         if st.pos is None:
             E, _ = self.entry_for(st.name)
-            if not warm or E is None:
+            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps:
                 return
             if c["upA"] >= E:
                 self._schedule(st, "open", "A")
@@ -173,7 +175,10 @@ class Engine:
         else:
             d = st.pos["dir"]
             held = t - st.pos["t_open"]
-            if (d == "A" and c["basis"] <= mu) or (d == "B" and c["basis"] >= mu):
+            gross_now = st.pos["s_open"] + (c["s_bo"] if d == "A" else c["s_ob"])
+            if self.stop_loss_bps > 0 and gross_now <= -self.stop_loss_bps:
+                self._schedule(st, "close", "止损")
+            elif (d == "A" and c["basis"] <= mu) or (d == "B" and c["basis"] >= mu):
                 self._schedule(st, "close", "回归均值")
             elif held >= self.max_hold_ms:
                 self._schedule(st, "close", "超时")
@@ -283,6 +288,8 @@ class Engine:
                 status = "持仓 A（空OKX 多Bitget）" if st.pos["dir"] == "A" else "持仓 B（空Bitget 多OKX）"
             elif E is None:
                 status = "不做（回测）"
+            elif abs(c["basis"]) > self.max_basis_bps:
+                status = f"价格异常 {c['basis']:+.0f} bps，暂停开仓"
             elif t - (st.first_t or t) < self.warmup_ms:
                 status = f"预热 {int((t - st.first_t) / 60000)}/{int(self.warmup_ms / 60000)} 分钟"
             else:

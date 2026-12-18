@@ -144,9 +144,68 @@ def test_discover():
         assert syms == ["BTC", "WIF", "TINY"], syms
         syms, _ = collector.discover_symbols(1e7, 1)
         assert syms == ["ETH"]
+        for x in bg["data"]:                              # WIF 在 Bitget 的价格是 OKX 的 1000 倍
+            x["lastPr"] = "1000" if x["symbol"] == "WIFUSDT" else "1"
+        syms, _ = collector.discover_symbols(1e7, 10)
+        assert syms == ["ETH", "BTC"], syms
     finally:
         collector.http_json = orig
     print("自动选币测试 OK")
+
+
+def _ramp_case(stop_bps, max_basis=200, base_bps=0.0):
+    """预热后 OKX 先比 Bitget 贵 40 bps（触发开仓），然后价差一路扩大到 160 bps，不回归。"""
+    n = 4 * 3600 * 5
+    t = 1_700_000_000_000 + np.arange(n) * 200
+    bg = np.full(n, 100.0)
+    k = np.arange(n)
+    warm_end = 3600 * 5
+    dev = np.where(k < warm_end, 0.0, 40 + 120 * np.clip((k - warm_end) / (3600 * 5), 0, 1))
+    okx = bg * (1 + (base_bps + dev) * 1e-4)
+    with tempfile.TemporaryDirectory() as d:
+        write_bbo(os.path.join(d, "bbo_x.csv"), t, okx, bg)
+        g = analyze.build_grid(analyze.load_bbo(d), 200, 2000)
+        return analyze.run_symbol(g, 25, dict(P, stop_loss_bps=stop_bps, max_basis_bps=max_basis))
+
+
+def test_stop_loss_backtest():
+    no_stop = _ramp_case(0)
+    with_stop = _ramp_case(50)
+    worst_no, worst_stop = no_stop["gross_bps"].min(), with_stop["gross_bps"].min()
+    assert worst_no < -100, worst_no                 # 不止损：一直扛到超时
+    assert -52 <= worst_stop <= -49, worst_stop     # 止损：亏损被限制在 50 bps 左右
+    assert _ramp_case(50, base_bps=500).empty        # 两边价差 500 bps（价格异常）：不开仓
+    print(f"止损测试 OK：不止损最差 {worst_no:.0f} bps，止损后最差 {worst_stop:.0f} bps；价格异常不开仓")
+
+
+def test_stop_loss_live():
+    """实时引擎：开仓后价差继续扩大到 −80 bps，应触发止损平仓。"""
+    import asyncio
+    import json as _json
+    from engine import Engine
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200)
+    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 25, "use_backtest_thresholds": False}
+
+    async def run(d):
+        e = Engine(cfg, ["XYZ"], d, warmup_override_min=0)
+        def quote(okx_bps):
+            p = 100 * (1 + okx_bps * 1e-4)
+            e.bbo("bitget", "XYZ", 100.0, 1e4, 100.0, 1e4, 0)
+            e.bbo("okx", "XYZ", p, 1e4, p, 1e4, 0)
+        quote(0)
+        quote(40)                                    # 触发方向 A 开仓
+        await asyncio.sleep(0.05)
+        assert e.syms["XYZ"].pos is not None, "应该已开仓"
+        quote(120)                                   # 价差继续扩大
+        await asyncio.sleep(0.05)
+        return e.trades
+
+    with tempfile.TemporaryDirectory() as d:
+        trades = asyncio.run(run(d))
+    assert len(trades) == 1 and trades[0]["reason"] == "止损", trades
+    assert -85 < trades[0]["gross_bps"] < -75, trades[0]
+    print(f"实时止损测试 OK：平仓原因 {trades[0]['reason']}，毛利 {trades[0]['gross_bps']:.1f} bps")
 
 
 if __name__ == "__main__":
@@ -156,4 +215,6 @@ if __name__ == "__main__":
     test_square_wave()
     test_costs_only()
     test_latency_hurts()
+    test_stop_loss_backtest()
+    test_stop_loss_live()
     print("全部通过")
