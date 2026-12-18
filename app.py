@@ -48,27 +48,29 @@ class App:
         self.bt = dict(state="idle", started=None, finished=None, log="")
         self.started = time.time()
         self.msg_rate = {}
+        self.volumes = {}
 
     # ------------------------------------------------------------ 启动行情
     async def start_feeds(self, app):
-        syms = [s.upper() for s in self.cfg["symbols"]]
         if self.args.demo:
-            self.symbols = syms
+            self.symbols = [s.upper() for s in self.cfg["symbols"]]
             ct_val = {}
         else:
             loop = asyncio.get_running_loop()
+            syms, self.volumes = await loop.run_in_executor(None, collector.pick_symbols, self.cfg)
             self.symbols, ct_val, self.skipped = await loop.run_in_executor(
                 None, collector.resolve_symbols, syms)
         self.engine = Engine(self.cfg, self.symbols, self.data_dir,
                              warmup_override_min=2 if self.args.demo else None)
-        self.recorder = collector.Recorder(self.data_dir)
+        self.recorder = collector.Recorder(self.data_dir, keep_days=self.cfg.get("keep_days", 30))
         sinks = [self.engine, self.recorder]
         if self.args.demo:
             tasks = [DemoFeed(self.symbols, sinks, self.stats).run()]
         else:
             tasks = collector.feed_tasks(self.symbols, ct_val, sinks, self.stats,
                                          self.cfg.get("okx_channel", "bbo-tbt"))
-        self.tasks = [asyncio.create_task(t) for t in tasks] + [asyncio.create_task(self._housekeeping())]
+        self.tasks = [asyncio.create_task(t) for t in tasks] + [
+            asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping())]
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
 
     async def stop_feeds(self, app):
@@ -109,6 +111,8 @@ class App:
         files = 0
         for f in os.listdir(self.data_dir):
             p = os.path.join(self.data_dir, f)
+            if f == "_split":
+                continue
             if os.path.isfile(p):
                 size += os.path.getsize(p)
                 files += 1
@@ -116,6 +120,9 @@ class App:
         return web.json_response(dict(
             mode="demo" if self.args.demo else "live", uptime_s=int(time.time() - self.started),
             symbols=self.symbols, skipped=self.skipped,
+            universe_mode=self.cfg.get("universe", {}).get("mode", "list"),
+            volumes={s: round(self.volumes[s]) for s in self.symbols if s in self.volumes},
+            keep_days=self.cfg.get("keep_days", 30),
             connected=self.stats.connected, msg_rate=self.msg_rate, total=self.stats.total,
             last_error=self.stats.last_error, data_dir=self.data_dir, data_mb=round(size / 1e6, 1),
             data_files=files, disk_free_gb=round(du.free / 1e9, 1),
@@ -131,7 +138,8 @@ class App:
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
         restart = [s.upper() for s in new["symbols"]] != [s.upper() for s in self.cfg["symbols"]] or \
-            new.get("okx_channel") != self.cfg.get("okx_channel")
+            new.get("okx_channel") != self.cfg.get("okx_channel") or \
+            new.get("universe") != self.cfg.get("universe") or new.get("keep_days") != self.cfg.get("keep_days")
         tmp = self.config_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(new, f, ensure_ascii=False, indent=2)
@@ -197,6 +205,18 @@ def validate_config(c):
     g = bt.get("entry_bps_grid")
     if not isinstance(g, list) or not g or not all(isinstance(x, (int, float)) and x > 0 for x in g):
         raise ValueError("entry_bps_grid 必须是正数列表")
+    u = c.get("universe", {})
+    if u.get("mode", "list") not in ("auto", "list"):
+        raise ValueError("universe.mode 只能是 auto 或 list")
+    if not isinstance(u.get("max_symbols", 60), int) or not 1 <= u.get("max_symbols", 60) <= 150:
+        raise ValueError("最多品种数应在 1–150 之间")
+    if not isinstance(u.get("min_volume_usd", 3e6), (int, float)) or u.get("min_volume_usd", 3e6) < 0:
+        raise ValueError("最低成交额不能为负")
+    for k in ("exclude", "include"):
+        if not isinstance(u.get(k, []), list) or not all(isinstance(x, str) and x.isalnum() for x in u.get(k, [])):
+            raise ValueError(f"universe.{k} 必须是品种名列表")
+    if not isinstance(c.get("keep_days", 30), (int, float)) or not 1 <= c.get("keep_days", 30) <= 365:
+        raise ValueError("数据保留天数应在 1–365 之间")
     p = c.get("paper", {})
     if not isinstance(p.get("default_entry_bps", 25), (int, float)) or p.get("default_entry_bps", 25) <= 0:
         raise ValueError("default_entry_bps 必须是正数")

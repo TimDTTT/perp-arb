@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import shutil
+import threading
 import time
 import urllib.request
 from collections import defaultdict
@@ -44,18 +45,53 @@ def now_ms():
 
 # ---------------------------------------------------------------- 写文件
 class Recorder:
-    def __init__(self, outdir):
+    """
+    行情写盘。为了控制数据量：
+      - 每 flush_ms 毫秒把每个 (交易所, 品种) 的最新盘口写一次（中间的变化只保留最后一个）
+      - 价格没变时最多每秒写一次
+    每小时切一个文件，旧文件在后台线程压缩成 .csv.gz，超过 keep_days 天的自动删除。
+    """
+    HEADER = "ts_local_ms,venue,symbol,bid,bid_sz_usd,ask,ask_sz_usd,ts_exch_ms\n"
+
+    def __init__(self, outdir, flush_ms=100, keep_days=30):
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
+        self.flush_s = flush_ms / 1000
+        self.keep_days = keep_days
         self.cur_hour = None
         self.f = None
+        self.pending = {}       # (venue, symbol) -> (t, bid, ask, line)
+        self.last = {}          # (venue, symbol) -> (bid, ask, t_written)
+        self.rows_written = 0
         self.funding_path = os.path.join(outdir, "funding.csv")
         if not os.path.exists(self.funding_path):
             with open(self.funding_path, "w") as f:
                 f.write("ts_local_ms,venue,symbol,funding_rate,interval_h,next_funding_ms\n")
+        for name in os.listdir(outdir):           # 上次异常退出留下的未压缩文件
+            p = os.path.join(outdir, name)
+            if name.startswith("bbo_") and name.endswith(".csv") and \
+                    name != f"bbo_{time.strftime('%Y%m%d_%H', time.gmtime())}.csv":
+                self._compress_async(p)
+
+    @staticmethod
+    def _compress(path):
+        try:
+            with open(path, "rb") as src, gzip.open(path + ".gz.tmp", "wb", compresslevel=6) as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            os.replace(path + ".gz.tmp", path + ".gz")
+            os.remove(path)
+        except Exception as e:
+            log.warning("压缩 %s 失败: %r", path, e)
+
+    def _compress_async(self, path):
+        threading.Thread(target=self._compress, args=(path,), daemon=True).start()
+
+    @staticmethod
+    def _hour():
+        return time.strftime("%Y%m%d_%H", time.gmtime())
 
     def _rotate(self):
-        hour = time.strftime("%Y%m%d_%H", time.gmtime())
+        hour = self._hour()
         if hour == self.cur_hour:
             return
         old = self.f.name if self.f else None
@@ -65,22 +101,57 @@ class Recorder:
         new = not os.path.exists(path)
         self.f = open(path, "a", buffering=1 << 16)
         if new:
-            self.f.write("ts_local_ms,venue,symbol,bid,bid_sz_usd,ask,ask_sz_usd,ts_exch_ms\n")
+            self.f.write(self.HEADER)
         self.cur_hour = hour
-        if old:
-            with open(old, "rb") as src, gzip.open(old + ".gz", "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            os.remove(old)
+        if old and old != path:
+            self._compress_async(old)
+            self._cleanup()
+
+    def _cleanup(self):
+        cutoff = time.strftime("%Y%m%d_%H", time.gmtime(time.time() - self.keep_days * 86400))
+        for name in os.listdir(self.outdir):
+            if name.startswith("bbo_") and name[4:15] < cutoff:
+                try:
+                    os.remove(os.path.join(self.outdir, name))
+                except OSError:
+                    pass
 
     def bbo(self, venue, symbol, bid, bid_sz_usd, ask, ask_sz_usd, ts_exch):
+        t = now_ms()
+        self.pending[(venue, symbol)] = (
+            t, bid, ask, f"{t},{venue},{symbol},{bid},{bid_sz_usd:.0f},{ask},{ask_sz_usd:.0f},{ts_exch}\n")
+
+    def drain(self):
+        if not self.pending:
+            return
         self._rotate()
-        self.f.write(f"{now_ms()},{venue},{symbol},{bid},{bid_sz_usd:.0f},{ask},{ask_sz_usd:.0f},{ts_exch}\n")
+        rows = sorted(self.pending.items(), key=lambda kv: kv[1][0])
+        self.pending = {}
+        out = []
+        for key, (t, bid, ask, line) in rows:
+            l = self.last.get(key)
+            if l and l[0] == bid and l[1] == ask and t - l[2] < 1000:
+                continue
+            self.last[key] = (bid, ask, t)
+            out.append(line)
+        if out:
+            self.f.write("".join(out))
+            self.rows_written += len(out)
+
+    async def run(self):
+        while True:
+            await asyncio.sleep(self.flush_s)
+            try:
+                self.drain()
+            except Exception as e:
+                log.warning("写盘失败: %r", e)
 
     def funding(self, venue, symbol, rate, interval_h, next_ms):
         with open(self.funding_path, "a") as f:
             f.write(f"{now_ms()},{venue},{symbol},{rate},{interval_h},{next_ms}\n")
 
     def flush(self):
+        self.drain()
         if self.f:
             self.f.flush()
 
@@ -203,10 +274,15 @@ def chunks(lst, n):
 
 
 async def funding_loop(symbols, sinks, every_s=300):
+    loop = asyncio.get_running_loop()
+
+    async def get(url):
+        return await loop.run_in_executor(None, http_json, url)
+
     while True:
         for s in symbols:
             try:
-                d = http_json(f"{OKX_REST}/api/v5/public/funding-rate?instId={okx_inst(s)}")["data"][0]
+                d = (await get(f"{OKX_REST}/api/v5/public/funding-rate?instId={okx_inst(s)}"))["data"][0]
                 ft, nft = int(d.get("fundingTime") or 0), int(d.get("nextFundingTime") or 0)
                 interval = round((nft - ft) / 3.6e6, 2) if ft and nft else ""
                 for k in sinks:
@@ -214,8 +290,8 @@ async def funding_loop(symbols, sinks, every_s=300):
             except Exception as e:
                 log.debug("OKX funding %s: %r", s, e)
             try:
-                d = http_json(f"{BG_REST}/api/v2/mix/market/current-fund-rate"
-                              f"?symbol={bg_inst(s)}&productType=USDT-FUTURES")["data"][0]
+                d = (await get(f"{BG_REST}/api/v2/mix/market/current-fund-rate"
+                               f"?symbol={bg_inst(s)}&productType=USDT-FUTURES"))["data"][0]
                 for k in sinks:
                     k.funding("bitget", s, d["fundingRate"], d.get("fundingRateInterval", ""),
                               d.get("nextUpdate", ""))
@@ -231,6 +307,37 @@ async def report_loop(stats, rec, every_s=60):
         rec.flush()
         log.info("过去 %ds 消息数: %s", every_s, dict(stats.n))
         stats.n.clear()
+
+
+def discover_symbols(min_volume_usd=3e6, max_symbols=60, exclude=(), include=()):
+    """
+    自动选币：两个交易所都有 USDT 永续，且两边 24h 成交额都 ≥ min_volume_usd。
+    按较小一边的成交额从高到低排，取前 max_symbols 个；include 里的币只要两边都有就一定加入。
+    返回 (品种列表, {品种: 较小一边的 24h 成交额 USD})
+    """
+    ov = {}
+    for x in http_json(f"{OKX_REST}/api/v5/market/tickers?instType=SWAP")["data"]:
+        if x["instId"].endswith("-USDT-SWAP"):
+            try:
+                ov[x["instId"].split("-")[0]] = float(x["volCcy24h"]) * float(x["last"])
+            except (KeyError, TypeError, ValueError):
+                pass
+    bv = {}
+    for x in http_json(f"{BG_REST}/api/v2/mix/market/tickers?productType=USDT-FUTURES")["data"]:
+        if x.get("symbol", "").endswith("USDT"):
+            try:
+                bv[x["symbol"][:-4]] = float(x.get("usdtVolume") or x.get("quoteVolume") or 0)
+            except (TypeError, ValueError):
+                pass
+    vol = {s: min(ov[s], bv[s]) for s in ov.keys() & bv.keys()}
+    excl = {e.upper() for e in exclude}
+    ranked = sorted((s for s, v in vol.items() if v >= min_volume_usd and s not in excl),
+                    key=lambda s: -vol[s])[:max_symbols]
+    for s in include:
+        s = s.upper()
+        if s in vol and s not in ranked:
+            ranked.append(s)
+    return ranked, vol
 
 
 def resolve_symbols(symbols):
@@ -264,29 +371,48 @@ def feed_tasks(symbols, ct_val, sinks, stats, okx_channel="bbo-tbt"):
                 k.bbo("bitget", *r)
         return len(rows)
 
-    okx_subs = [{"op": "subscribe", "args": [{"channel": okx_channel, "instId": okx_inst(s)} for s in c]}
-                for c in chunks(symbols, 20)]
-    bg_subs = [{"op": "subscribe", "args": [{"instType": "USDT-FUTURES", "channel": "books1",
-                                             "instId": bg_inst(s)} for s in c]}
-               for c in chunks(symbols, 20)]
-    return [
-        ws_loop("okx", OKX_WS, okx_subs, on_okx, stats),
-        ws_loop("bitget", BG_WS, bg_subs, on_bg, stats, ping_every=25),
-        funding_loop(symbols, sinks),
-    ]
+    # 每条连接的品种数有上限（Bitget 建议单连接少于 50 个频道），币多时分成多条连接
+    tasks = []
+    for k, group in enumerate(chunks(symbols, 100), 1):
+        subs = [{"op": "subscribe", "args": [{"channel": okx_channel, "instId": okx_inst(s)} for s in c]}
+                for c in chunks(group, 20)]
+        tasks.append(ws_loop(f"okx#{k}", OKX_WS, subs, on_okx, stats))
+    for k, group in enumerate(chunks(symbols, 40), 1):
+        subs = [{"op": "subscribe", "args": [{"instType": "USDT-FUTURES", "channel": "books1",
+                                              "instId": bg_inst(s)} for s in c]}
+                for c in chunks(group, 20)]
+        tasks.append(ws_loop(f"bitget#{k}", BG_WS, subs, on_bg, stats, ping_every=25))
+    tasks.append(funding_loop(symbols, sinks))
+    return tasks
+
+
+def pick_symbols(cfg):
+    """按 config 选品种：universe.mode = auto（自动）或 list（用 symbols 列表）。返回 (品种, 成交额字典)。"""
+    u = cfg.get("universe", {})
+    if u.get("mode", "list") == "auto":
+        try:
+            syms, vol = discover_symbols(u.get("min_volume_usd", 3e6), u.get("max_symbols", 60),
+                                         u.get("exclude", []), u.get("include", []))
+            if syms:
+                log.info("自动选出 %d 个品种", len(syms))
+                return syms, vol
+            log.warning("自动选币结果为空，改用 symbols 列表")
+        except Exception as e:
+            log.warning("自动选币失败（%r），改用 symbols 列表", e)
+    return [s.upper() for s in cfg.get("symbols", [])], {}
 
 
 async def main(args):
     cfg = json.load(open(args.config)) if os.path.exists(args.config) else {}
-    symbols = [s.upper() for s in (args.symbols or cfg.get("symbols", []))]
+    symbols = [s.upper() for s in args.symbols] if args.symbols else pick_symbols(cfg)[0]
     if not symbols:
         raise SystemExit("没有品种：在 config.json 里写 symbols，或者用 --symbols")
     symbols, ct_val, _ = resolve_symbols(symbols)
     log.info("采集 %d 个品种: %s", len(symbols), " ".join(symbols))
-    rec = Recorder(args.out)
+    rec = Recorder(args.out, keep_days=cfg.get("keep_days", 30))
     stats = Stats()
     await asyncio.gather(*feed_tasks(symbols, ct_val, [rec], stats, cfg.get("okx_channel", "bbo-tbt")),
-                         report_loop(stats, rec))
+                         rec.run(), report_loop(stats, rec))
 
 
 if __name__ == "__main__":

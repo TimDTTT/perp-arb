@@ -21,27 +21,54 @@ import argparse
 import glob
 import json
 import os
+import shutil
 
 import numpy as np
 import pandas as pd
 
 
-def load_bbo(data_dir, symbols=None):
-    files = sorted(glob.glob(os.path.join(data_dir, "bbo_*.csv")) +
-                   glob.glob(os.path.join(data_dir, "bbo_*.csv.gz")))
+def bbo_files(data_dir):
+    """所有行情文件；同一小时既有 .csv 又有 .csv.gz（正在压缩）时只用 .gz。"""
+    gz = set(glob.glob(os.path.join(data_dir, "bbo_*.csv.gz")))
+    plain = [f for f in glob.glob(os.path.join(data_dir, "bbo_*.csv")) if f + ".gz" not in gz]
+    files = sorted(list(gz) + plain)
     if not files:
-        raise SystemExit(f"{data_dir} 下没有 bbo_*.csv 数据，先运行 collector.py")
-    dfs = []
-    for f in files:
-        d = pd.read_csv(f, on_bad_lines="skip",
-                        dtype={"venue": "category", "symbol": "category"})
-        if symbols:
-            d = d[d["symbol"].isin(symbols)]
-        dfs.append(d)
-    df = pd.concat(dfs, ignore_index=True)
-    df = df.dropna()
-    df = df[(df["bid"] > 0) & (df["ask"] >= df["bid"])]
-    return df
+        raise SystemExit(f"{data_dir} 下没有 bbo_*.csv 数据，先运行 collector.py 或 app.py")
+    return files
+
+
+def read_bbo_file(f, symbols=None):
+    d = pd.read_csv(f, on_bad_lines="skip", dtype={"venue": "category", "symbol": "category"})
+    if symbols:
+        d = d[d["symbol"].isin(symbols)]
+    d = d.dropna()
+    return d[(d["bid"] > 0) & (d["ask"] >= d["bid"])]
+
+
+def load_bbo(data_dir, symbols=None):
+    """一次读入全部数据（只适合数据量小的情况，比如测试）。"""
+    return pd.concat([read_bbo_file(f, symbols) for f in bbo_files(data_dir)], ignore_index=True)
+
+
+def split_by_symbol(data_dir, symbols, tmp):
+    """
+    逐个文件读，按品种追加到 tmp/<品种>.csv。之后每次只把一个品种读进内存，
+    这样几十个币、几天的数据在 2G 内存的服务器上也能跑。
+    """
+    shutil.rmtree(tmp, ignore_errors=True)
+    os.makedirs(tmp)
+    files = bbo_files(data_dir)
+    for k, f in enumerate(files, 1):
+        try:
+            d = read_bbo_file(f, symbols)
+        except Exception as e:                       # 例如正在写入的文件末尾不完整
+            print(f"跳过 {os.path.basename(f)}: {e}")
+            continue
+        for sym, g in d.groupby("symbol", observed=True):
+            p = os.path.join(tmp, f"{sym}.csv")
+            g.to_csv(p, mode="a", header=not os.path.exists(p), index=False)
+        print(f"读取数据 {k}/{len(files)}", flush=True)
+    return sorted(f[:-4] for f in os.listdir(tmp) if f.endswith(".csv"))
 
 
 def build_grid(df_sym, grid_ms, stale_ms):
@@ -190,10 +217,13 @@ def main():
     scen = fee_scenarios(cfg["fees_bps"])
     syms = [s.upper() for s in args.symbols] if args.symbols else None
 
-    df = load_bbo(args.data, syms)
+    tmp = os.path.join(args.data, "_split")
+    sym_list = split_by_symbol(args.data, syms, tmp)
     rows, sparks = [], {}
     t_first, t_last = None, None
-    for sym, d in df.groupby("symbol", observed=True):
+    for n_sym, sym in enumerate(sym_list, 1):
+        d = pd.read_csv(os.path.join(tmp, f"{sym}.csv"), dtype={"venue": "category", "symbol": "category"})
+        print(f"回测 {n_sym}/{len(sym_list)} {sym}", flush=True)
         g = build_grid(d, p["grid_ms"], p["stale_ms"])
         if g is None or len(g) < 1000:
             print(f"{sym}: 数据不足，跳过")
@@ -242,6 +272,7 @@ def main():
                 oos_net_bps_day=round(s_oos["net_bps_day"], 2),
             ))
 
+    shutil.rmtree(tmp, ignore_errors=True)
     if not rows:
         raise SystemExit("没有可分析的品种")
     rep = pd.DataFrame(rows).sort_values(["fee_scenario", "oos_apr_pct"], ascending=[True, False])

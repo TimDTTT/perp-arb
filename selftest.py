@@ -95,8 +95,64 @@ def test_latency_hurts():
           f"2s 延迟每笔 {slow['gross_bps'].mean():.2f} bps")
 
 
+def test_recorder():
+    """同一品种 100ms 内多次更新只写最后一个；价格没变 1 秒内不重复写；切文件后后台压缩。"""
+    import gzip
+    import time
+    import collector
+    with tempfile.TemporaryDirectory() as d:
+        r = collector.Recorder(d)
+        for px in (10.0, 10.1, 10.2):
+            r.bbo("okx", "SOL", px, 100, px + 0.01, 100, 0)
+        r.bbo("bitget", "SOL", 9.9, 100, 9.91, 100, 0)
+        r.drain()
+        r.bbo("okx", "SOL", 10.2, 999, 10.2 + 0.01, 999, 0)  # 价格没变 → 不写
+        r.drain()
+        r.flush()
+        df = pd.read_csv(r.f.name)
+        assert len(df) == 2 and df[df.venue == "okx"]["bid"].iloc[0] == 10.2, df
+        old = r.f.name
+        r._hour = lambda: "20991231_23"                     # 模拟跨小时
+        r.bbo("okx", "SOL", 10.3, 100, 10.31, 100, 0)
+        r.drain()
+        for _ in range(50):
+            if os.path.exists(old + ".gz") and not os.path.exists(old):
+                break
+            time.sleep(0.05)
+        assert os.path.exists(old + ".gz") and not os.path.exists(old)
+        with gzip.open(old + ".gz", "rt") as f:
+            assert len(f.read().strip().splitlines()) == 3
+        assert len(analyze.bbo_files(d)) == 2
+    print("写盘测试 OK：合并写入、去重、后台压缩")
+
+
+def test_discover():
+    """自动选币：取两边都有、成交额达标的币，按较小一边排序；exclude / include 生效。"""
+    import collector
+    okx = {"data": [{"instId": f"{s}-USDT-SWAP", "volCcy24h": str(v), "last": "1"} for s, v in
+                    (("BTC", 9e9), ("ETH", 5e9), ("WIF", 8e7), ("TINY", 1e5), ("ONLYOKX", 5e8))]
+                   + [{"instId": "BTC-USD-SWAP", "volCcy24h": "1e12", "last": "1"}]}
+    bg = {"data": [{"symbol": f"{s}USDT", "usdtVolume": str(v)} for s, v in
+                   (("BTC", 4e9), ("ETH", 6e9), ("WIF", 2e7), ("TINY", 1e9), ("ONLYBG", 5e8))]}
+    orig = collector.http_json
+    collector.http_json = lambda url, timeout=10: okx if "okx" in url else bg
+    try:
+        syms, vol = collector.discover_symbols(min_volume_usd=1e7, max_symbols=10)
+        assert syms == ["ETH", "BTC", "WIF"], syms           # ETH 较小一边 5e9 > BTC 4e9
+        assert vol["TINY"] == 1e5
+        syms, _ = collector.discover_symbols(1e7, 10, exclude=["eth"], include=["TINY", "NOPE"])
+        assert syms == ["BTC", "WIF", "TINY"], syms
+        syms, _ = collector.discover_symbols(1e7, 1)
+        assert syms == ["ETH"]
+    finally:
+        collector.http_json = orig
+    print("自动选币测试 OK")
+
+
 if __name__ == "__main__":
     test_parsers()
+    test_recorder()
+    test_discover()
     test_square_wave()
     test_costs_only()
     test_latency_hurts()

@@ -210,8 +210,20 @@
       </div>
     </div>
     <div class="card panel">
-      <h2>品种<span class="s">空格分隔，例如 SOL WIF PEPE。修改后需要重启程序</span></h2>
-      <textarea data-k="symbols" data-list="1" data-sep=" "></textarea>
+      <h2>品种<span class="s">这一栏的修改要重启程序才生效</span></h2>
+      <div class="form">
+        <label>选币方式<select data-k="universe.mode"><option value="auto">自动（按成交额）</option><option value="list">手动列表</option></select>
+          <span class="h">自动：两个交易所都有、且两边 24h 成交额都达标的币</span></label>
+        <label>最低 24h 成交额（百万 USD）<input type="number" step="0.5" data-k="universe.min_volume_usd" data-scale="1000000">
+          <span class="h">按两边中较小的那个算，太小的币滑点大</span></label>
+        <label>最多品种数<input type="number" step="1" data-k="universe.max_symbols" data-int="1">
+          <span class="h">越多数据量越大，每 20 个币每天约 0.3～1 GB</span></label>
+        <label>数据保留天数<input type="number" step="1" data-k="keep_days"><span class="h">更早的行情文件自动删除</span></label>
+        <label>排除<input type="text" data-k="universe.exclude" data-list="1" data-sep=" "><span class="h">自动模式下不要的币，空格分隔</span></label>
+        <label>必选<input type="text" data-k="universe.include" data-list="1" data-sep=" "><span class="h">自动模式下一定要加的币</span></label>
+      </div>
+      <label class="muted" style="display:block;font-size:12px;margin-top:14px">手动列表（选"手动列表"时使用；自动选币失败时也用它）
+        <textarea data-k="symbols" data-list="1" data-sep=" "></textarea></label>
     </div>
     <div class="row">
       <button class="btn primary" id="cfgSave">保存参数</button>
@@ -467,6 +479,7 @@ async function loadConfig() {
     const v = getK(CFG, el.dataset.k);
     if (el.type === "checkbox") el.checked = v !== false;
     else if (el.dataset.list) el.value = (v || []).join(el.dataset.sep || ", ");
+    else if (el.dataset.scale && isNum(v)) el.value = v / Number(el.dataset.scale);
     else el.value = v ?? "";
   });
   $("cfgMsg").textContent = "";
@@ -478,8 +491,11 @@ $("cfgSave").onclick = async () => {
     if (el.type === "checkbox") v = el.checked;
     else if (el.dataset.list) {
       const parts = el.value.split(/[\s,，]+/).filter(Boolean);
-      v = el.dataset.k === "symbols" ? parts.map(s => s.toUpperCase()) : parts.map(Number);
-    } else if (el.type === "number") v = Number(el.value);
+      v = el.dataset.sep === " " ? parts.map(s => s.toUpperCase()) : parts.map(Number);
+    } else if (el.type === "number") {
+      v = Number(el.value) * Number(el.dataset.scale || 1);
+      if (el.dataset.int) v = Math.round(v);
+    }
     else v = el.value;
     setK(c, el.dataset.k, v);
   });
@@ -506,14 +522,18 @@ async function refreshSystem() {
     ["磁盘剩余", `${fmt(s.disk_free_gb, 1)} GB`, s.disk_free_gb < 2 ? "⚠ 空间不足" : ""],
   ];
   $("sysTiles").innerHTML = T.map(([k, v, n]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n ${n.startsWith("⚠") ? "warn" : ""}">${n}</div></div>`).join("");
-  $("sysBody").innerHTML = ["okx", "bitget"].map(v => {
+  const names = Object.keys(s.connected).sort();
+  const label = v => v.replace(/^okx/, "OKX").replace(/^bitget/, "Bitget").replace("#", " 连接 ");
+  $("sysBody").innerHTML = (names.length ? names : ["okx", "bitget"]).map(v => {
     const c = s.connected[v];
-    return `<tr><td class="sym">${v === "okx" ? "OKX" : "Bitget"}</td>
+    return `<tr><td class="sym">${label(v)}</td>
       <td class="l">${c ? '<span class="pos">● 已连接</span>' : c === false ? '<span class="neg">✗ 断开，重连中</span>' : '<span class="muted">连接中…</span>'}</td>
       <td>${fmt(s.msg_rate[v] ?? 0, 1)}</td><td>${(s.total[v] || 0).toLocaleString()}</td>
       <td class="l muted">${esc(s.last_error[v] || "—")}</td></tr>`;
   }).join("");
-  $("sysSyms").innerHTML = `<h2>品种<span class="s">${s.symbols.length} 个在运行</span></h2><div>${s.symbols.join(" · ")}</div>` +
+  const vol = v => v >= 1e9 ? (v / 1e9).toFixed(1) + "B" : v >= 1e6 ? (v / 1e6).toFixed(0) + "M" : (v / 1e3).toFixed(0) + "K";
+  const symTxt = s.symbols.map(x => s.volumes[x] ? `${x} <span class="muted" style="font-size:12px">${vol(s.volumes[x])}</span>` : x).join(" · ");
+  $("sysSyms").innerHTML = `<h2>品种<span class="s">${s.symbols.length} 个在运行 · ${s.universe_mode === "auto" ? "自动选币（数字是两边中较小的 24h 成交额，USD）" : "手动列表"} · 行情数据保留 ${s.keep_days} 天</span></h2><div style="line-height:1.9">${symTxt}</div>` +
     (s.skipped.length ? `<div class="warn" style="margin-top:8px">⚠ 至少一个交易所没有这些合约，已跳过：${s.skipped.join(" ")}</div>` : "") +
     `<div class="muted" style="margin-top:8px;font-size:12px">数据目录：${esc(s.data_dir)}</div>`;
 }

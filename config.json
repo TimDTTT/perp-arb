@@ -1,4 +1,11 @@
 {
+  "universe": {
+    "mode": "auto",
+    "min_volume_usd": 3000000,
+    "max_symbols": 60,
+    "exclude": [],
+    "include": []
+  },
   "symbols": [
     "BTC",
     "ETH",
@@ -60,5 +67,6 @@
     "fee_scenario": "双吃单",
     "default_entry_bps": 25,
     "use_backtest_thresholds": true
-  }
+  },
+  "keep_days": 30
 }
