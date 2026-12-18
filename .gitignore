@@ -1,0 +1,13 @@
+# 采集的行情和模拟交易记录（体积大，留在服务器上）
+data/
+data_demo/
+report.csv
+report.html
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# 本地临时文件
+*.tmp
+*.log

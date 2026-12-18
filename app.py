@@ -1,0 +1,259 @@
+"""
+OKX × Bitget 价差套利控制台（网页版）
+
+一个进程里同时做：采集行情 → 实时模拟交易 → 网页展示 → 一键回测 → 在线改参数。
+不需要 API Key，不会下真单。
+
+运行：
+  python app.py                 # 真实行情，只在本机 127.0.0.1:8080 可访问
+  python app.py --demo          # 演示行情（不联网），用来先看看网页
+  PERP_ARB_PASSWORD=xxx python app.py --host 0.0.0.0   # 对外开放必须设密码
+
+浏览器打开 http://服务器IP:8080
+"""
+import argparse
+import asyncio
+import base64
+import hmac
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+
+from aiohttp import web
+
+import collector
+from engine import DemoFeed, Engine
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+log = logging.getLogger("app")
+
+
+class App:
+    def __init__(self, args):
+        self.args = args
+        self.config_path = os.path.abspath(args.config)
+        self.cfg = json.load(open(self.config_path, encoding="utf-8"))
+        self.cfg.setdefault("paper", {"fee_scenario": "双吃单", "default_entry_bps": 25,
+                                      "use_backtest_thresholds": True})
+        self.data_dir = os.path.abspath(args.data or ("data_demo" if args.demo else "data"))
+        os.makedirs(self.data_dir, exist_ok=True)
+        self.stats = collector.Stats()
+        self.skipped = []
+        self.symbols = []
+        self.engine = None
+        self.recorder = None
+        self.bt = dict(state="idle", started=None, finished=None, log="")
+        self.started = time.time()
+        self.msg_rate = {}
+
+    # ------------------------------------------------------------ 启动行情
+    async def start_feeds(self, app):
+        syms = [s.upper() for s in self.cfg["symbols"]]
+        if self.args.demo:
+            self.symbols = syms
+            ct_val = {}
+        else:
+            loop = asyncio.get_running_loop()
+            self.symbols, ct_val, self.skipped = await loop.run_in_executor(
+                None, collector.resolve_symbols, syms)
+        self.engine = Engine(self.cfg, self.symbols, self.data_dir,
+                             warmup_override_min=2 if self.args.demo else None)
+        self.recorder = collector.Recorder(self.data_dir)
+        sinks = [self.engine, self.recorder]
+        if self.args.demo:
+            tasks = [DemoFeed(self.symbols, sinks, self.stats).run()]
+        else:
+            tasks = collector.feed_tasks(self.symbols, ct_val, sinks, self.stats,
+                                         self.cfg.get("okx_channel", "bbo-tbt"))
+        self.tasks = [asyncio.create_task(t) for t in tasks] + [asyncio.create_task(self._housekeeping())]
+        log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
+
+    async def stop_feeds(self, app):
+        for t in getattr(self, "tasks", []):
+            t.cancel()
+        if self.recorder:
+            self.recorder.flush()
+
+    async def _housekeeping(self):
+        while True:
+            await asyncio.sleep(10)
+            self.msg_rate = {k: round(v / 10, 1) for k, v in self.stats.n.items()}
+            self.stats.n.clear()
+            self.recorder.flush()
+
+    # ------------------------------------------------------------ API
+    async def index(self, req):
+        return web.FileResponse(os.path.join(ROOT, "static", "index.html"))
+
+    async def api_state(self, req):
+        if not self.engine:
+            return web.json_response({"loading": True})
+        s = self.engine.state()
+        s["mode"] = "demo" if self.args.demo else "live"
+        return web.json_response(s)
+
+    async def api_spread(self, req):
+        h = self.engine and self.engine.spread_history(req.query.get("sym", ""))
+        if h is None:
+            raise web.HTTPNotFound()
+        return web.json_response(h)
+
+    async def api_trades(self, req):
+        return web.json_response(self.engine.recent_trades(int(req.query.get("n", 100))) if self.engine else [])
+
+    async def api_system(self, req):
+        size = 0
+        files = 0
+        for f in os.listdir(self.data_dir):
+            p = os.path.join(self.data_dir, f)
+            if os.path.isfile(p):
+                size += os.path.getsize(p)
+                files += 1
+        du = shutil.disk_usage(self.data_dir)
+        return web.json_response(dict(
+            mode="demo" if self.args.demo else "live", uptime_s=int(time.time() - self.started),
+            symbols=self.symbols, skipped=self.skipped,
+            connected=self.stats.connected, msg_rate=self.msg_rate, total=self.stats.total,
+            last_error=self.stats.last_error, data_dir=self.data_dir, data_mb=round(size / 1e6, 1),
+            data_files=files, disk_free_gb=round(du.free / 1e9, 1),
+        ))
+
+    async def api_config_get(self, req):
+        return web.json_response(self.cfg)
+
+    async def api_config_post(self, req):
+        try:
+            new = await req.json()
+            validate_config(new)
+        except Exception as e:
+            return web.json_response({"ok": False, "error": str(e)}, status=400)
+        restart = [s.upper() for s in new["symbols"]] != [s.upper() for s in self.cfg["symbols"]] or \
+            new.get("okx_channel") != self.cfg.get("okx_channel")
+        tmp = self.config_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(new, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.config_path)
+        self.cfg = new
+        self.engine.reload(new)
+        return web.json_response({"ok": True, "restart_needed": restart})
+
+    async def api_backtest_get(self, req):
+        has = os.path.exists(os.path.join(self.data_dir, "report.html"))
+        return web.json_response(dict(self.bt, has_report=has))
+
+    async def api_backtest_post(self, req):
+        if self.bt["state"] == "running":
+            return web.json_response({"ok": False, "error": "回测正在运行"}, status=409)
+        self.recorder.flush()
+        self.bt = dict(state="running", started=time.time(), finished=None, log="")
+        asyncio.create_task(self._run_backtest())
+        return web.json_response({"ok": True})
+
+    async def _run_backtest(self):
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, os.path.join(ROOT, "analyze.py"), "--config", self.config_path,
+            "--data", self.data_dir, "--out", os.path.join(self.data_dir, "report.csv"),
+            "--html", os.path.join(self.data_dir, "report.html"),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, cwd=ROOT)
+        out, _ = await proc.communicate()
+        self.bt.update(state="done" if proc.returncode == 0 else "error", finished=time.time(),
+                       log=out.decode(errors="replace")[-6000:])
+        if proc.returncode == 0:
+            self.engine.load_thresholds()
+
+    async def report(self, req):
+        p = os.path.join(self.data_dir, "report.html")
+        if not os.path.exists(p):
+            return web.Response(text="<body style='background:#191919;color:#9c9c9c;font-family:sans-serif;"
+                                     "padding:40px'>还没有回测报告。点上面的「运行回测」。</body>",
+                                content_type="text/html")
+        return web.FileResponse(p)
+
+    async def reset_paper(self, req):
+        self.engine.reset_trades()
+        return web.json_response({"ok": True})
+
+
+def validate_config(c):
+    if not isinstance(c.get("symbols"), list) or not c["symbols"]:
+        raise ValueError("symbols 必须是非空列表")
+    if not all(isinstance(s, str) and s.isalnum() for s in c["symbols"]):
+        raise ValueError("品种名只能是字母数字，例如 SOL")
+    for v in ("okx", "bitget"):
+        for k in ("maker", "taker"):
+            x = c["fees_bps"][v][k]
+            if not isinstance(x, (int, float)) or not -5 <= x <= 50:
+                raise ValueError(f"{v} {k} 手续费不合理: {x}")
+    bt = c["backtest"]
+    need = {"grid_ms": (50, 5000), "latency_ms": (0, 10000), "stale_ms": (200, 60000),
+            "mean_halflife_min": (1, 1440), "warmup_min": (0, 1440), "max_hold_min": (1, 10080),
+            "notional_usd_per_leg": (10, 10_000_000), "leverage": (1, 20)}
+    for k, (lo, hi) in need.items():
+        if not isinstance(bt.get(k), (int, float)) or not lo <= bt[k] <= hi:
+            raise ValueError(f"backtest.{k} 应在 {lo}–{hi} 之间")
+    g = bt.get("entry_bps_grid")
+    if not isinstance(g, list) or not g or not all(isinstance(x, (int, float)) and x > 0 for x in g):
+        raise ValueError("entry_bps_grid 必须是正数列表")
+    p = c.get("paper", {})
+    if not isinstance(p.get("default_entry_bps", 25), (int, float)) or p.get("default_entry_bps", 25) <= 0:
+        raise ValueError("default_entry_bps 必须是正数")
+
+
+def auth_middleware(password):
+    @web.middleware
+    async def mw(req, handler):
+        if password:
+            h = req.headers.get("Authorization", "")
+            ok = False
+            if h.startswith("Basic "):
+                try:
+                    _, pw = base64.b64decode(h[6:]).decode().split(":", 1)
+                    ok = hmac.compare_digest(pw, password)
+                except Exception:
+                    ok = False
+            if not ok:
+                return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="perp-arb"'})
+        return await handler(req)
+    return mw
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=os.path.join(ROOT, "config.json"))
+    ap.add_argument("--data", help="数据目录，默认 data（演示模式 data_demo）")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--demo", action="store_true", help="用模拟行情，不连交易所")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+    password = os.environ.get("PERP_ARB_PASSWORD", "")
+    if args.host not in ("127.0.0.1", "localhost") and not password:
+        raise SystemExit("对外开放（--host 不是 127.0.0.1）时必须设置环境变量 PERP_ARB_PASSWORD")
+
+    a = App(args)
+    app = web.Application(middlewares=[auth_middleware(password)])
+    app.on_startup.append(a.start_feeds)
+    app.on_cleanup.append(a.stop_feeds)
+    app.add_routes([
+        web.get("/", a.index),
+        web.get("/api/state", a.api_state),
+        web.get("/api/spread", a.api_spread),
+        web.get("/api/trades", a.api_trades),
+        web.get("/api/system", a.api_system),
+        web.get("/api/config", a.api_config_get),
+        web.post("/api/config", a.api_config_post),
+        web.get("/api/backtest", a.api_backtest_get),
+        web.post("/api/backtest", a.api_backtest_post),
+        web.post("/api/paper/reset", a.reset_paper),
+        web.get("/report", a.report),
+    ])
+    web.run_app(app, host=args.host, port=args.port, print=lambda *_: log.info(
+        "控制台已启动：http://%s:%d", args.host, args.port))
+
+
+if __name__ == "__main__":
+    main()

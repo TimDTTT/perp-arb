@@ -1,0 +1,64 @@
+{
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL",
+    "DOGE",
+    "XRP",
+    "SUI",
+    "WIF",
+    "PEPE",
+    "ORDI",
+    "TIA",
+    "ARB",
+    "OP",
+    "APT",
+    "SEI",
+    "NEAR",
+    "INJ",
+    "JUP",
+    "ENA",
+    "TON",
+    "LINK"
+  ],
+  "okx_channel": "bbo-tbt",
+  "fees_bps": {
+    "okx": {
+      "maker": 2,
+      "taker": 5
+    },
+    "bitget": {
+      "maker": 2,
+      "taker": 6
+    }
+  },
+  "backtest": {
+    "grid_ms": 200,
+    "latency_ms": 300,
+    "stale_ms": 2000,
+    "mean_halflife_min": 30,
+    "warmup_min": 60,
+    "max_hold_min": 240,
+    "entry_bps_grid": [
+      4,
+      6,
+      8,
+      10,
+      12,
+      15,
+      20,
+      25,
+      30,
+      40,
+      60
+    ],
+    "notional_usd_per_leg": 2000,
+    "leverage": 2,
+    "min_hours": 24
+  },
+  "paper": {
+    "fee_scenario": "双吃单",
+    "default_entry_bps": 25,
+    "use_backtest_thresholds": true
+  }
+}

@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>价差套利控制台</title>
+<style>
+  :root {
+    --page: #0b0b0b; --surface: #191919; --surface-2: #222; --hover: #1f1f1f;
+    --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
+    --pos: #53c556; --neg: #eb6263; --warn: #fbb315; --series: #338ced;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 20px; padding: 0 24px; height: 56px;
+           border-bottom: 1px solid var(--grid); background: var(--surface); position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 16px; font-weight: 600; margin: 0; white-space: nowrap; }
+  nav { display: flex; gap: 4px; overflow-x: auto; }
+  nav button { background: none; border: 0; color: var(--ink-2); font: inherit; padding: 8px 14px;
+               border-radius: 6px; cursor: pointer; white-space: nowrap; }
+  nav button.on { color: var(--ink); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--axis); }
+  nav button:focus-visible, .btn:focus-visible { outline: 2px solid var(--series); }
+  .hdr-r { margin-left: auto; display: flex; gap: 14px; align-items: center; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+  .banner { background: #2a2108; color: var(--warn); border-bottom: 1px solid #4a3a0c; padding: 8px 24px; font-size: 13px; }
+  main { max-width: 1400px; margin: 0 auto; padding: 22px 24px 60px; }
+  section { display: none; } section.on { display: block; }
+  .sub { color: var(--ink-2); font-size: 13px; margin-bottom: 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; }
+  .tile { padding: 14px 16px; }
+  .tile .k { color: var(--ink-2); font-size: 12px; }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .n { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
+  .panel { padding: 14px 16px; margin-bottom: 16px; }
+  .panel h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
+  .panel h2 .s { color: var(--ink-2); font-weight: 400; font-size: 12px; margin-left: 8px; }
+  .tablebox { overflow-x: auto; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th { text-align: right; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 10px 12px;
+       border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th .s, td .s { display: block; font-size: 11.5px; color: var(--ink-2); font-weight: 400; }
+  th:first-child, td:first-child, th.l, td.l { text-align: left; }
+  td { text-align: right; padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr.click { cursor: pointer; } tbody tr.click:hover td { background: var(--hover); }
+  tr.idle td { color: var(--ink-2); }
+  .sym { font-weight: 600; color: var(--ink); }
+  .pos { color: var(--pos); } .neg { color: var(--neg); } .muted { color: var(--ink-2); } .warn { color: var(--warn); }
+  .pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--axis); color: var(--ink-2); }
+  .pill.hold { color: var(--series); border-color: var(--series); }
+  .pill.off { opacity: .7; }
+  svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+  #tip { position: fixed; pointer-events: none; background: #000; border: 1px solid var(--axis); color: var(--ink);
+         font-size: 12px; padding: 7px 9px; border-radius: 6px; display: none; z-index: 20;
+         font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.6; }
+  .split { display: grid; grid-template-columns: 220px 1fr; gap: 16px; }
+  @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
+  .symlist { padding: 6px; max-height: 640px; overflow-y: auto; }
+  .symlist button { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none;
+                    border: 0; color: var(--ink); font: inherit; padding: 8px 10px; border-radius: 6px; cursor: pointer;
+                    font-variant-numeric: tabular-nums; }
+  .symlist button:hover { background: var(--hover); }
+  .symlist button.on { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--axis); }
+  .symlist .r { color: var(--ink-2); font-size: 12px; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; margin-top: 12px; }
+  .kv div { font-variant-numeric: tabular-nums; } .kv .k { color: var(--ink-2); font-size: 12px; display: block; }
+  .legendline { display: flex; flex-wrap: wrap; gap: 16px; color: var(--ink-2); font-size: 12px; margin: 6px 0 0; }
+  .sw { display: inline-block; width: 18px; height: 10px; vertical-align: -1px; margin-right: 6px; border-radius: 2px; }
+  .btn { background: var(--surface-2); color: var(--ink); border: 1px solid var(--axis); border-radius: 7px;
+         padding: 8px 16px; font: inherit; cursor: pointer; }
+  .btn.primary { background: #1d4f8a; border-color: var(--series); }
+  .btn.danger { color: var(--neg); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  iframe { width: 100%; height: 900px; border: 1px solid var(--grid); border-radius: 10px; background: var(--page); }
+  pre { background: #000; border: 1px solid var(--grid); border-radius: 8px; padding: 10px; color: var(--ink-2);
+        font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 20px; }
+  .form label { display: block; color: var(--ink-2); font-size: 12px; }
+  .form label .h { display: block; font-size: 11.5px; opacity: .8; margin-top: 3px; }
+  input, select, textarea { width: 100%; margin-top: 5px; background: #0f0f0f; color: var(--ink);
+         border: 1px solid var(--axis); border-radius: 6px; padding: 7px 9px; font: inherit; font-variant-numeric: tabular-nums; }
+  input[type=checkbox] { width: auto; margin: 0 6px 0 0; vertical-align: -2px; }
+  textarea { min-height: 70px; resize: vertical; }
+  .msg { font-size: 13px; }
+  .empty { color: var(--ink-2); padding: 30px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OKX × Bitget 价差套利</h1>
+  <nav id="nav">
+    <button data-t="overview" class="on">总览</button>
+    <button data-t="spread">实时价差</button>
+    <button data-t="backtest">回测</button>
+    <button data-t="params">参数</button>
+    <button data-t="system">系统</button>
+  </nav>
+  <div class="hdr-r" id="hdr"></div>
+</header>
+<div class="banner" id="demoBanner" style="display:none">演示模式：行情是程序随机生成的，只用来预览界面，所有数字没有参考意义。</div>
+
+<main>
+  <!-- ======================= 总览 ======================= -->
+  <section id="overview" class="on">
+    <div class="sub" id="ovSub"></div>
+    <div class="tiles" id="ovTiles"></div>
+    <div class="card panel">
+      <h2>累计净收益<span class="s">USD，所有品种模拟交易平仓后合计</span></h2>
+      <div id="equity"></div>
+    </div>
+    <div class="card tablebox">
+      <table>
+        <thead><tr>
+          <th>品种</th><th class="l">状态</th>
+          <th>净收益<span class="s">24h · bps·额</span></th>
+          <th>价差<span class="s">24h</span></th>
+          <th>手续费<span class="s">24h</span></th>
+          <th>资金费<span class="s">24h，估算</span></th>
+          <th>24h 循环</th>
+          <th>真实年化<span class="s">24h</span></th>
+          <th>浮动盈亏<span class="s">当前持仓</span></th>
+          <th>入场阈值<span class="s">bps · 来源</span></th>
+        </tr></thead>
+        <tbody id="ovBody"></tbody>
+      </table>
+    </div>
+    <div class="card tablebox">
+      <table>
+        <thead><tr><th>最近平仓</th><th class="l">方向</th><th>开仓</th><th>持仓</th><th>毛利 bps</th>
+          <th>价差</th><th>手续费</th><th>资金费</th><th>净收益</th><th class="l">原因</th></tr></thead>
+        <tbody id="trBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ======================= 实时价差 ======================= -->
+  <section id="spread">
+    <div class="split">
+      <div class="card symlist" id="symList"></div>
+      <div>
+        <div class="card panel">
+          <h2 id="spTitle">—</h2>
+          <div id="spChart"></div>
+          <div class="legendline">
+            <span><span class="sw" style="background:#338ced"></span>价差偏离均值（中线）</span>
+            <span><span class="sw" style="background:rgba(51,140,237,.25)"></span>可成交区间（含两边买卖价差）</span>
+            <span><span class="sw" style="border-top:1px dashed #9c9c9c;height:0;border-radius:0"></span>入场阈值</span>
+            <span><span class="sw" style="background:rgba(239,239,239,.09)"></span>模拟持仓时段</span>
+          </div>
+          <div class="kv" id="spKv"></div>
+        </div>
+        <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7">
+          <b style="color:var(--ink);font-weight:500">怎么看：</b>浅色带的<b style="color:var(--ink);font-weight:500">下沿</b>碰到上方虚线 → 卖 OKX、买 Bitget（方向 A）；
+          <b style="color:var(--ink);font-weight:500">上沿</b>碰到下方虚线 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
+          带子越宽，说明两边盘口的买卖价差越大，越难赚钱。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 回测 ======================= -->
+  <section id="backtest">
+    <div class="row">
+      <button class="btn primary" id="btRun">运行回测</button>
+      <span class="msg" id="btStatus"></span>
+    </div>
+    <div class="sub">回测用的是这台服务器已经采集到的全部行情。跑完后，"做"的品种会自动使用回测挑出的入场阈值，"不做"的品种停止模拟交易（可在"参数"里关掉）。</div>
+    <details id="btLogBox" style="display:none;margin-bottom:12px"><summary class="muted" style="cursor:pointer">运行日志</summary><pre id="btLog"></pre></details>
+    <iframe id="btFrame" title="回测报告"></iframe>
+  </section>
+
+  <!-- ======================= 参数 ======================= -->
+  <section id="params">
+    <div class="card panel">
+      <h2>交易所手续费<span class="s">单位 bps（0.02% = 2 bps）。填你账户的实际费率</span></h2>
+      <div class="form">
+        <label>OKX 挂单 maker<input type="number" step="0.1" data-k="fees_bps.okx.maker"></label>
+        <label>OKX 吃单 taker<input type="number" step="0.1" data-k="fees_bps.okx.taker"></label>
+        <label>Bitget 挂单 maker<input type="number" step="0.1" data-k="fees_bps.bitget.maker"></label>
+        <label>Bitget 吃单 taker<input type="number" step="0.1" data-k="fees_bps.bitget.taker"></label>
+      </div>
+    </div>
+    <div class="card panel">
+      <h2>模拟交易</h2>
+      <div class="form">
+        <label>手续费情景<select data-k="paper.fee_scenario"><option>双吃单</option><option>单边挂单</option></select>
+          <span class="h">双吃单最保守；单边挂单假设挂单都能成交</span></label>
+        <label>默认入场阈值 bps<input type="number" step="1" data-k="paper.default_entry_bps">
+          <span class="h">没有回测结果的品种用这个</span></label>
+        <label style="align-self:center"><input type="checkbox" data-k="paper.use_backtest_thresholds">使用回测挑出的阈值
+          <span class="h">回测判定"不做"的品种会停止模拟交易</span></label>
+      </div>
+    </div>
+    <div class="card panel">
+      <h2>策略参数<span class="s">模拟交易和回测共用</span></h2>
+      <div class="form">
+        <label>每腿名义金额 USD<input type="number" data-k="backtest.notional_usd_per_leg"></label>
+        <label>杠杆<input type="number" step="0.5" data-k="backtest.leverage"></label>
+        <label>下单延迟 ms<input type="number" data-k="backtest.latency_ms"><span class="h">信号出现到成交的时间</span></label>
+        <label>均值半衰期 分钟<input type="number" data-k="backtest.mean_halflife_min"></label>
+        <label>预热 分钟<input type="number" data-k="backtest.warmup_min"><span class="h">启动后多久才开始交易</span></label>
+        <label>最长持仓 分钟<input type="number" data-k="backtest.max_hold_min"></label>
+        <label>行情过期 ms<input type="number" data-k="backtest.stale_ms"><span class="h">超过这个时间没更新就不交易</span></label>
+        <label>回测时间网格 ms<input type="number" data-k="backtest.grid_ms"></label>
+        <label>回测最少数据 小时<input type="number" data-k="backtest.min_hours"><span class="h">少于这个时长的品种标"数据不足"</span></label>
+        <label>回测阈值候选 bps<input type="text" data-k="backtest.entry_bps_grid" data-list="1"><span class="h">逗号分隔</span></label>
+      </div>
+    </div>
+    <div class="card panel">
+      <h2>品种<span class="s">空格分隔，例如 SOL WIF PEPE。修改后需要重启程序</span></h2>
+      <textarea data-k="symbols" data-list="1" data-sep=" "></textarea>
+    </div>
+    <div class="row">
+      <button class="btn primary" id="cfgSave">保存参数</button>
+      <span class="msg" id="cfgMsg"></span>
+      <span style="flex:1"></span>
+      <button class="btn danger" id="paperReset">清空模拟交易记录</button>
+    </div>
+  </section>
+
+  <!-- ======================= 系统 ======================= -->
+  <section id="system">
+    <div class="tiles" id="sysTiles"></div>
+    <div class="card tablebox">
+      <table>
+        <thead><tr><th>交易所</th><th class="l">连接</th><th>消息/秒</th><th>累计消息</th><th class="l">最近一次断线</th></tr></thead>
+        <tbody id="sysBody"></tbody>
+      </table>
+    </div>
+    <div class="card panel" id="sysSyms"></div>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const MINUS = "−";
+const isNum = v => typeof v === "number" && isFinite(v);
+const fmt = (v, d = 2, sign = false) => {
+  if (!isNum(v)) return "—";
+  const s = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+  return v < 0 && Number(s.replace(/,/g, "")) !== 0 ? MINUS + s : (sign && v > 0 ? "+" : "") + s;
+};
+const cls = v => (!isNum(v) || v === 0 ? "muted" : v > 0 ? "pos" : "neg");
+const tm = ms => new Date(ms).toLocaleTimeString("zh-CN", { hour12: false });
+const dtm = ms => new Date(ms).toLocaleString("zh-CN", { hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+const dur = s => s < 90 ? `${Math.round(s)} 秒` : s < 5400 ? `${Math.round(s / 60)} 分钟` : s < 172800 ? `${(s / 3600).toFixed(1)} 小时` : `${(s / 86400).toFixed(1)} 天`;
+const px = v => isNum(v) ? String(+v.toPrecision(8)) : "—";
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ------------------------------------------------------------ 导航
+let tab = "overview", selSym = null, S = null;
+document.querySelectorAll("#nav button").forEach(b => b.onclick = () => go(b.dataset.t));
+function go(t) {
+  tab = t;
+  document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === t));
+  if (t === "spread") refreshSpread();
+  if (t === "backtest") refreshBacktest(true);
+  if (t === "params") loadConfig();
+  if (t === "system") refreshSystem();
+}
+
+// ------------------------------------------------------------ 提示框
+const tip = $("tip");
+function showTip(html, e) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = (e.clientX + 14 + w > innerWidth ? e.clientX - w - 14 : e.clientX + 14) + "px";
+  tip.style.top = (e.clientY + 14 + h > innerHeight ? e.clientY - h - 14 : e.clientY + 14) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+
+// ------------------------------------------------------------ 通用折线图（SVG）
+function niceTicks(lo, hi, n = 4) {
+  const span = hi - lo || 1, step0 = span / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= step0);
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+
+function lineChart(el, opt) {
+  // opt: {xs, ys, band:[lo[],hi[]], refs:[y], spans:[[x0,x1]], height, yfmt, tipFn(i)}
+  const W = el.clientWidth || 800, H = opt.height || 220, padL = 52, padR = 12, padT = 10, padB = 24;
+  const xs = opt.xs;
+  if (!xs.length) { el.innerHTML = `<div class="empty">${opt.empty || "还没有数据"}</div>`; return; }
+  let lo = Math.min(...opt.ys), hi = Math.max(...opt.ys);
+  if (opt.band) { lo = Math.min(lo, ...opt.band[0]); hi = Math.max(hi, ...opt.band[1]); }
+  (opt.refs || []).forEach(r => { lo = Math.min(lo, r); hi = Math.max(hi, r); });
+  if (opt.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const x0 = xs[0], x1 = xs[xs.length - 1] === x0 ? x0 + 1 : xs[xs.length - 1];
+  const X = v => padL + (v - x0) / (x1 - x0) * (W - padL - padR);
+  const Y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  const yt = niceTicks(lo, hi);
+  let g = "";
+  yt.forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="#303030"/>` +
+                       `<text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${(opt.yfmt || fmt)(v)}</text>`);
+  const nX = Math.max(2, Math.floor((W - padL) / 130));
+  for (let k = 0; k <= nX; k++) {
+    const v = x0 + (x1 - x0) * k / nX;
+    g += `<text x="${X(v)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === nX ? "end" : "middle"}">${opt.xfmt ? opt.xfmt(v) : tm(v)}</text>`;
+  }
+  (opt.spans || []).forEach(([a, b]) => {
+    const xa = X(Math.max(a, x0)), xb = X(Math.min(b, x1));
+    if (xb > xa) g += `<rect x="${xa}" y="${padT}" width="${Math.max(1, xb - xa)}" height="${H - padT - padB}" fill="rgba(239,239,239,.09)"/>`;
+  });
+  if (opt.zero) g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="#474747"/>`;
+  (opt.refs || []).forEach(r => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(r)}" y2="${Y(r)}" stroke="#9c9c9c" stroke-dasharray="4 4"/>`);
+  if (opt.band) {
+    const up = xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.band[1][i]).toFixed(1)}`);
+    const dn = xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.band[0][i]).toFixed(1)}`).reverse();
+    g += `<polygon points="${up.join(" ")} ${dn.join(" ")}" fill="rgba(51,140,237,.25)"/>`;
+  }
+  g += `<polyline points="${xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.ys[i]).toFixed(1)}`).join(" ")}" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>`;
+  g += `<line class="cx" y1="${padT}" y2="${H - padB}" stroke="#efefef" visibility="hidden"/>`;
+  g += `<circle class="cd" r="4" fill="#338ced" stroke="#191919" stroke-width="2" visibility="hidden"/>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}<rect x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg>`;
+  const svg = el.firstChild, cx = svg.querySelector(".cx"), cd = svg.querySelector(".cd");
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), mx = e.clientX - r.left;
+    const xv = x0 + (mx - padL) / (W - padL - padR) * (x1 - x0);
+    let lo2 = 0, hi2 = xs.length - 1;
+    while (hi2 - lo2 > 1) { const m = (lo2 + hi2) >> 1; xs[m] < xv ? lo2 = m : hi2 = m; }
+    const i = Math.abs(xs[lo2] - xv) < Math.abs(xs[hi2] - xv) ? lo2 : hi2;
+    cx.setAttribute("x1", X(xs[i])); cx.setAttribute("x2", X(xs[i])); cx.setAttribute("visibility", "visible");
+    cd.setAttribute("cx", X(xs[i])); cd.setAttribute("cy", Y(opt.ys[i])); cd.setAttribute("visibility", "visible");
+    showTip(opt.tipFn(i), e);
+  };
+  svg.onmouseleave = () => { cx.setAttribute("visibility", "hidden"); cd.setAttribute("visibility", "hidden"); hideTip(); };
+}
+
+// ------------------------------------------------------------ 总览
+function renderOverview() {
+  if (!S) return;
+  const m = S.summary;
+  $("ovSub").textContent = `模拟交易（不下真单）· 手续费情景：${S.fee_scenario}（往返 ${S.fee_rt} bps）· 每腿 ${S.notional} USD · ${S.leverage}x ·` +
+    ` 每品种占用保证金 ${S.capital_per_sym} USD` + (S.window_h < 24 ? ` · 运行才 ${S.window_h} 小时，bps 是实际赚到的，年化是按这段时间外推的，偏差很大` : "");
+  const T = [
+    ["24h 净收益", fmt(m.d_net, 2, true), `USD · ${m.d_cycles} 次循环`, cls(m.d_net)],
+    ["24h 年化（全部品种）", isNum(m.d_apr_all) ? fmt(m.d_apr_all, 1, true) + "%" : "—",
+      isNum(m.d_apr_all) ? `按 ${fmt(S.capital_all, 0)} USD 保证金${S.window_h < 24 ? ` · 仅 ${S.window_h} 小时数据` : ""}` : "运行不足 1 小时，暂不计算", cls(m.d_apr_all)],
+    ["累计净收益", fmt(m.total_net, 2, true), `USD · ${m.total_trades} 笔`, cls(m.total_net)],
+    ["当前持仓", `${m.open_positions}`, `浮动 ${fmt(m.unrealized, 2, true)} USD`, ""],
+    ["有交易的品种", `${m.active_syms} / ${S.rows.length}`, "过去 24 小时", ""],
+  ];
+  $("ovTiles").innerHTML = T.map(([k, v, n, c]) => `<div class="card tile"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+
+  const eq = S.equity;
+  lineChart($("equity"), {
+    xs: eq.map(p => p[0]), ys: eq.map(p => p[1]), height: 200, zero: true,
+    xfmt: v => (eq.length && eq[eq.length - 1][0] - eq[0][0] > 86400e3 ? dtm(v) : tm(v)), empty: "还没有平仓的模拟交易。预热结束、价差触发阈值后会出现。",
+    yfmt: v => fmt(v, Math.abs(v) < 10 ? 2 : 0),
+    tipFn: i => `${dtm(eq[i][0])}<br>累计净收益 <b class="${cls(eq[i][1])}">${fmt(eq[i][1], 2, true)}</b> USD<br><span class="muted">第 ${i + 1} 笔平仓</span>`,
+  });
+
+  const rows = [...S.rows].sort((a, b) => (b.holding - a.holding) || (b.d_net - a.d_net) || a.symbol.localeCompare(b.symbol));
+  $("ovBody").innerHTML = rows.map(r => {
+    const idle = r.d_cycles === 0 && !r.holding;
+    const pill = r.holding ? `<span class="pill hold">${esc(r.status)} · ${dur(r.pos_age_s)}</span>`
+               : `<span class="pill ${r.status.startsWith("不做") ? "off" : ""}">${esc(r.status)}</span>`;
+    return `<tr class="click ${idle ? "idle" : ""}" data-sym="${r.symbol}">
+      <td class="sym">${r.symbol}</td><td class="l">${pill}</td>
+      <td><span class="${cls(r.d_net_bps)}">${isNum(r.d_net_bps) ? fmt(r.d_net_bps, 1, true) + " bps" : "—"}</span><span class="s">${r.d_cycles ? fmt(r.d_net, 2, true) : "—"}</span></td>
+      <td class="${cls(r.d_spread)}">${r.d_cycles ? fmt(r.d_spread, 2, true) : "—"}</td>
+      <td>${r.d_cycles ? fmt(r.d_fee, 2) : "—"}</td>
+      <td class="${cls(r.d_funding)}">${r.d_cycles ? fmt(r.d_funding, 2, true) : "—"}</td>
+      <td>${r.d_cycles}</td>
+      <td class="${cls(r.d_apr)}">${isNum(r.d_apr) ? fmt(r.d_apr, 1, true) + "%" : "—"}</td>
+      <td class="${cls(r.unrealized)}">${isNum(r.unrealized) ? fmt(r.unrealized, 2, true) : "—"}</td>
+      <td>${r.entry_bps === null ? "不做" : fmt(r.entry_bps, 0)}<span class="s">${r.entry_src}</span></td></tr>`;
+  }).join("");
+  document.querySelectorAll("#ovBody tr").forEach(tr => tr.onclick = () => { selSym = tr.dataset.sym; go("spread"); });
+}
+
+async function refreshTrades() {
+  const T = await api("/api/trades?n=30");
+  $("trBody").innerHTML = T.length ? T.map(t => `<tr>
+    <td class="sym">${t.symbol}<span class="s">${dtm(t.t_close)}</span></td>
+    <td class="l">${t.dir === "A" ? "空 OKX / 多 Bitget" : "空 Bitget / 多 OKX"}</td>
+    <td>${tm(t.t_open)}</td><td>${dur((t.t_close - t.t_open) / 1000)}</td>
+    <td class="${cls(t.gross_bps - t.fee_bps)}">${fmt(t.gross_bps, 1)}<span class="s">阈值 ${fmt(t.entry_bps, 0)}</span></td>
+    <td class="${cls(t.spread_usd)}">${fmt(t.spread_usd, 2, true)}</td><td>${fmt(t.fee_usd, 2)}</td>
+    <td class="${cls(t.funding_usd)}">${fmt(t.funding_usd, 2, true)}</td>
+    <td class="${cls(t.net_usd)}"><b>${fmt(t.net_usd, 2, true)}</b></td><td class="l muted">${esc(t.reason)}</td></tr>`).join("")
+    : `<tr><td colspan="10" class="empty">还没有平仓记录</td></tr>`;
+}
+
+// ------------------------------------------------------------ 实时价差
+function renderSymList() {
+  if (!S) return;
+  if (!selSym || !S.rows.find(r => r.symbol === selSym)) selSym = S.rows[0] && S.rows[0].symbol;
+  $("symList").innerHTML = S.rows.map(r => `<button class="${r.symbol === selSym ? "on" : ""}" data-sym="${r.symbol}">
+      <span><b>${r.symbol}</b>${r.holding ? ' <span class="pill hold" style="padding:0 6px">持仓</span>' : ""}</span>
+      <span class="r">${isNum(r.dev) ? fmt(r.dev, 1, true) + " bps" : "—"}</span></button>`).join("");
+  document.querySelectorAll("#symList button").forEach(b => b.onclick = () => { selSym = b.dataset.sym; renderSymList(); refreshSpread(); });
+}
+
+async function refreshSpread() {
+  renderSymList();
+  if (!selSym) return;
+  const h = await api("/api/spread?sym=" + encodeURIComponent(selSym));
+  const P = h.points, E = h.entry_bps, row = S.rows.find(r => r.symbol === selSym) || {};
+  $("spTitle").innerHTML = `${selSym} <span class="s">OKX 相对 Bitget 价差，减去均值（bps）· 最近 ${dur(P.length ? (P[P.length - 1][0] - P[0][0]) / 1000 : 0)} · ${esc(row.status || "")}</span>`;
+  const spans = h.trades.map(t => [t.t_open, t.t_close || Date.now()]);
+  lineChart($("spChart"), {
+    xs: P.map(p => p[0]), ys: P.map(p => p[1]), band: [P.map(p => p[2]), P.map(p => -p[3])],
+    refs: E === null ? [] : [E, -E], spans, height: 320, zero: true, yfmt: v => fmt(v, 0),
+    empty: "等待行情……",
+    tipFn: i => {
+      const p = P[i], t = h.trades.find(t => p[0] >= t.t_open && p[0] <= (t.t_close || Infinity));
+      return `${tm(p[0])}<br>偏离均值 <b>${fmt(p[1], 1, true)}</b> bps<br>可成交区间 ${fmt(p[2], 1, true)} … ${fmt(-p[3], 1, true)}` +
+        (t ? `<br><span class="muted">持仓 ${t.dir === "A" ? "A 空OKX多Bitget" : "B 空Bitget多OKX"}${isNum(t.net_usd) ? ` · 净 ${fmt(t.net_usd, 2, true)} USD` : " · 未平仓"}</span>` : "");
+    },
+  });
+  const pct = v => isNum(v) ? fmt(v * 100, 4, true) + "%" : "—";
+  const K = [
+    ["OKX 买一 / 卖一", row.okx ? `${px(row.okx[0])} / ${px(row.okx[1])}` : "—"],
+    ["Bitget 买一 / 卖一", row.bitget ? `${px(row.bitget[0])} / ${px(row.bitget[1])}` : "—"],
+    ["价差 / 均值", `${fmt(row.basis, 2, true)} / ${fmt(row.mu, 2, true)} bps`],
+    ["方向 A 距阈值", E === null || !isNum(row.upA) ? "—" : `${fmt(row.upA, 1, true)} / ${fmt(E, 0)} bps`],
+    ["方向 B 距阈值", E === null || !isNum(row.upB) ? "—" : `${fmt(row.upB, 1, true)} / ${fmt(E, 0)} bps`],
+    ["往返手续费", `${fmt(h.fee_rt, 1)} bps`],
+    ["资金费 OKX / Bitget", `${pct(row.funding_okx)} / ${pct(row.funding_bitget)}`],
+    ["24h 循环 · 净收益", `${row.d_cycles ?? 0} · ${fmt(row.d_net, 2, true)} USD`],
+  ];
+  $("spKv").innerHTML = K.map(([k, v]) => `<div><span class="k">${k}</span>${v}</div>`).join("");
+}
+
+// ------------------------------------------------------------ 回测
+async function refreshBacktest(reloadFrame) {
+  const b = await api("/api/backtest");
+  const run = b.state === "running";
+  $("btRun").disabled = run;
+  $("btStatus").innerHTML = run ? `<span class="warn">回测运行中…（已用 ${dur(Date.now() / 1000 - b.started)}）</span>`
+    : b.state === "done" ? `<span class="pos">✓ 完成</span> <span class="muted">${dtm(b.finished * 1000)}</span>`
+    : b.state === "error" ? `<span class="neg">✗ 出错，见运行日志</span>` : (b.has_report ? "" : '<span class="muted">还没有运行过</span>');
+  $("btLogBox").style.display = b.log ? "block" : "none";
+  $("btLog").textContent = b.log;
+  if (b.state === "error") $("btLogBox").open = true;
+  if (reloadFrame || (lastBt === "running" && !run)) $("btFrame").src = "/report?t=" + Date.now();
+  lastBt = b.state;
+}
+let lastBt = null;
+$("btRun").onclick = async () => {
+  try { await api("/api/backtest", { method: "POST" }); refreshBacktest(); }
+  catch (e) { $("btStatus").innerHTML = `<span class="neg">${esc(e.message)}</span>`; }
+};
+
+// ------------------------------------------------------------ 参数
+let CFG = null;
+const getK = (o, k) => k.split(".").reduce((a, p) => a && a[p], o);
+const setK = (o, k, v) => { const ps = k.split("."); let a = o; ps.slice(0, -1).forEach(p => a = a[p] = a[p] || {}); a[ps[ps.length - 1]] = v; };
+async function loadConfig() {
+  CFG = await api("/api/config");
+  document.querySelectorAll("#params [data-k]").forEach(el => {
+    const v = getK(CFG, el.dataset.k);
+    if (el.type === "checkbox") el.checked = v !== false;
+    else if (el.dataset.list) el.value = (v || []).join(el.dataset.sep || ", ");
+    else el.value = v ?? "";
+  });
+  $("cfgMsg").textContent = "";
+}
+$("cfgSave").onclick = async () => {
+  const c = JSON.parse(JSON.stringify(CFG));
+  document.querySelectorAll("#params [data-k]").forEach(el => {
+    let v;
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.dataset.list) {
+      const parts = el.value.split(/[\s,，]+/).filter(Boolean);
+      v = el.dataset.k === "symbols" ? parts.map(s => s.toUpperCase()) : parts.map(Number);
+    } else if (el.type === "number") v = Number(el.value);
+    else v = el.value;
+    setK(c, el.dataset.k, v);
+  });
+  try {
+    const r = await api("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) });
+    CFG = c;
+    $("cfgMsg").innerHTML = r.restart_needed ? '<span class="warn">已保存。品种列表的修改要重启程序才生效。</span>'
+                                             : '<span class="pos">✓ 已保存，模拟交易已按新参数运行</span>';
+  } catch (e) { $("cfgMsg").innerHTML = `<span class="neg">保存失败：${esc(e.message)}</span>`; }
+};
+$("paperReset").onclick = async () => {
+  if (!confirm("清空全部模拟交易记录？旧记录会备份成 .bak 文件。")) return;
+  await api("/api/paper/reset", { method: "POST" });
+  $("cfgMsg").innerHTML = '<span class="pos">✓ 已清空</span>';
+};
+
+// ------------------------------------------------------------ 系统
+async function refreshSystem() {
+  const s = await api("/api/system");
+  const T = [
+    ["模式", s.mode === "demo" ? "演示" : "实时行情", s.mode === "demo" ? "行情是模拟的" : "OKX + Bitget 公开行情"],
+    ["运行时长", dur(s.uptime_s), ""],
+    ["已采集数据", `${fmt(s.data_mb, 1)} MB`, `${s.data_files} 个文件`],
+    ["磁盘剩余", `${fmt(s.disk_free_gb, 1)} GB`, s.disk_free_gb < 2 ? "⚠ 空间不足" : ""],
+  ];
+  $("sysTiles").innerHTML = T.map(([k, v, n]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n ${n.startsWith("⚠") ? "warn" : ""}">${n}</div></div>`).join("");
+  $("sysBody").innerHTML = ["okx", "bitget"].map(v => {
+    const c = s.connected[v];
+    return `<tr><td class="sym">${v === "okx" ? "OKX" : "Bitget"}</td>
+      <td class="l">${c ? '<span class="pos">● 已连接</span>' : c === false ? '<span class="neg">✗ 断开，重连中</span>' : '<span class="muted">连接中…</span>'}</td>
+      <td>${fmt(s.msg_rate[v] ?? 0, 1)}</td><td>${(s.total[v] || 0).toLocaleString()}</td>
+      <td class="l muted">${esc(s.last_error[v] || "—")}</td></tr>`;
+  }).join("");
+  $("sysSyms").innerHTML = `<h2>品种<span class="s">${s.symbols.length} 个在运行</span></h2><div>${s.symbols.join(" · ")}</div>` +
+    (s.skipped.length ? `<div class="warn" style="margin-top:8px">⚠ 至少一个交易所没有这些合约，已跳过：${s.skipped.join(" ")}</div>` : "") +
+    `<div class="muted" style="margin-top:8px;font-size:12px">数据目录：${esc(s.data_dir)}</div>`;
+}
+
+// ------------------------------------------------------------ 主循环
+async function tick() {
+  try {
+    const s = await api("/api/state");
+    if (s.loading) return;
+    S = s;
+    $("demoBanner").style.display = s.mode === "demo" ? "block" : "none";
+    const m = s.summary;
+    $("hdr").innerHTML = `<span><span class="dot" style="background:var(--pos)"></span>运行中 ${tm(s.now)}</span>` +
+      `<span>24h <b class="${cls(m.d_net)}">${fmt(m.d_net, 2, true)}</b> USD</span><span>持仓 ${m.open_positions}</span>`;
+    if (tab === "overview") renderOverview();
+  } catch (e) {
+    $("hdr").innerHTML = `<span class="neg"><span class="dot" style="background:var(--neg)"></span>与服务器断开</span>`;
+  }
+}
+async function loop() {
+  await tick();
+  try {
+    if (tab === "overview") await refreshTrades();
+    if (tab === "spread") await refreshSpread();
+    if (tab === "backtest" && lastBt === "running") await refreshBacktest();
+    if (tab === "system") await refreshSystem();
+  } catch (e) { /* 下一轮再试 */ }
+  setTimeout(loop, 2000);
+}
+loop();
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); });
+</script>
+</body>
+</html>

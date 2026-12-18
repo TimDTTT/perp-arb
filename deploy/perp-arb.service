@@ -1,0 +1,21 @@
+# systemd 服务：开机自启、崩溃自动重启
+# 安装：
+#   sudo cp deploy/perp-arb.service /etc/systemd/system/
+#   sudo nano /etc/systemd/system/perp-arb.service     # 改 User、路径、密码
+#   sudo systemctl daemon-reload && sudo systemctl enable --now perp-arb
+# 看日志：journalctl -u perp-arb -f
+[Unit]
+Description=OKX x Bitget perp spread console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/perp-arb
+Environment=PERP_ARB_PASSWORD=改成你自己的长密码
+ExecStart=/home/ubuntu/perp-arb/.venv/bin/python app.py --host 0.0.0.0 --port 8080
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

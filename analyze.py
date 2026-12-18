@@ -1,0 +1,273 @@
+"""
+OKX / Bitget 永续价差回测
+
+用 collector.py 录下的盘口做事件回测，回答一个问题：
+  按我的手续费，哪些币的跨所价差来回摆动够大、够频繁，扣完成本还能赚钱？
+
+策略（一次只持一笔仓，每个品种独立）：
+  basis = (OKX 中间价 − Bitget 中间价) / 参考价，单位 bps；mu = basis 的指数加权均值
+  方向 A：OKX 偏贵 → 卖 OKX、买 Bitget。条件：可成交价差 (OKX bid − Bitget ask) − mu ≥ 入场阈值
+  方向 B：Bitget 偏贵 → 卖 Bitget、买 OKX。条件：可成交价差 (Bitget bid − OKX ask) + mu ≥ 入场阈值
+  平仓：basis 回到 mu，或者持仓超过 max_hold
+  成交价：信号出现后再过 latency_ms，按当时的对手价成交（两腿都按吃单价算，偏保守）
+
+每个品种的入场阈值只用前一半数据挑，然后报告后一半的结果（样本外），防止过拟合。
+
+用法：
+  python analyze.py                  # 读 data/ 下所有文件
+  python analyze.py --data data --symbols SOL WIF
+"""
+import argparse
+import glob
+import json
+import os
+
+import numpy as np
+import pandas as pd
+
+
+def load_bbo(data_dir, symbols=None):
+    files = sorted(glob.glob(os.path.join(data_dir, "bbo_*.csv")) +
+                   glob.glob(os.path.join(data_dir, "bbo_*.csv.gz")))
+    if not files:
+        raise SystemExit(f"{data_dir} 下没有 bbo_*.csv 数据，先运行 collector.py")
+    dfs = []
+    for f in files:
+        d = pd.read_csv(f, on_bad_lines="skip",
+                        dtype={"venue": "category", "symbol": "category"})
+        if symbols:
+            d = d[d["symbol"].isin(symbols)]
+        dfs.append(d)
+    df = pd.concat(dfs, ignore_index=True)
+    df = df.dropna()
+    df = df[(df["bid"] > 0) & (df["ask"] >= df["bid"])]
+    return df
+
+
+def build_grid(df_sym, grid_ms, stale_ms):
+    """把两边的 BBO 对齐到固定时间网格，超过 stale_ms 没更新的视为无效。"""
+    lim = max(1, stale_ms // grid_ms)
+    sides = {}
+    for v in ("okx", "bitget"):
+        d = df_sym[df_sym["venue"] == v]
+        if d.empty:
+            return None
+        d = d.set_index(pd.to_datetime(d["ts_local_ms"], unit="ms")).sort_index()
+        d = d[["bid", "ask", "bid_sz_usd", "ask_sz_usd"]]
+        g = d.resample(f"{grid_ms}ms").last().ffill(limit=lim)
+        sides[v] = g.add_prefix(v + "_")
+    g = sides["okx"].join(sides["bitget"], how="inner").dropna()
+    return g
+
+
+def segments(index, max_gap_s=60):
+    """数据中断超过 max_gap_s 就切成独立的段，每段单独算均值和预热。"""
+    t = index.as_unit("ms").asi8
+    breaks = np.flatnonzero(np.diff(t) > max_gap_s * 1000) + 1
+    starts = np.r_[0, breaks]
+    ends = np.r_[breaks, len(t)]
+    return list(zip(starts, ends))
+
+
+def first_ge(arr, x):
+    k = np.searchsorted(arr, x)
+    return arr[k] if k < len(arr) else None
+
+
+def simulate_segment(g, entry_bps, p):
+    """返回该段的交易列表 [(t_entry, direction, gross_bps, hold_s, depth_usd)]"""
+    n = len(g)
+    if n < 10:
+        return []
+    ob, oa = g["okx_bid"].to_numpy(), g["okx_ask"].to_numpy()
+    bb, ba = g["bitget_bid"].to_numpy(), g["bitget_ask"].to_numpy()
+    ref = (ob + oa + bb + ba) / 4
+    s_ob = (ob - ba) / ref * 1e4          # 卖 OKX 买 Bitget 的可成交价差
+    s_bo = (bb - oa) / ref * 1e4          # 卖 Bitget 买 OKX 的可成交价差
+    basis = ((ob + oa) - (bb + ba)) / 2 / ref * 1e4
+    mu = pd.Series(basis, index=g.index).ewm(
+        halflife=pd.Timedelta(minutes=p["mean_halflife_min"]), times=g.index).mean().to_numpy()
+    t_ms = g.index.as_unit("ms").asi8
+    L = max(0, int(round(p["latency_ms"] / p["grid_ms"])))
+    warm = np.searchsorted(t_ms, t_ms[0] + p["warmup_min"] * 60_000)
+    max_hold = p["max_hold_min"] * 60_000
+
+    okx_bid_sz, okx_ask_sz = g["okx_bid_sz_usd"].to_numpy(), g["okx_ask_sz_usd"].to_numpy()
+    bg_bid_sz, bg_ask_sz = g["bitget_bid_sz_usd"].to_numpy(), g["bitget_ask_sz_usd"].to_numpy()
+
+    idx = np.arange(n)
+    candA = idx[(s_ob - mu >= entry_bps) & (idx >= warm) & (idx < n - 1 - L)]
+    candB = idx[(s_bo + mu >= entry_bps) & (idx >= warm) & (idx < n - 1 - L)]
+    exitA = idx[basis <= mu]
+    exitB = idx[basis >= mu]
+
+    trades = []
+    pos = 0
+    while True:
+        a, b = first_ge(candA, pos), first_ge(candB, pos)
+        if a is None and b is None:
+            break
+        if b is None or (a is not None and a <= b):
+            i, d, ex = a, "A", exitA
+        else:
+            i, d, ex = b, "B", exitB
+        e = i + L                                     # 实际开仓位置
+        trig = first_ge(ex, e + 1)
+        cut = int(np.searchsorted(t_ms, t_ms[e] + max_hold))
+        j_trig = min(x for x in (trig, cut, n - 1) if x is not None)
+        j = min(j_trig + L, n - 1)                    # 实际平仓位置
+        if d == "A":
+            gross = s_ob[e] + s_bo[j]
+            depth = min(okx_bid_sz[e], bg_ask_sz[e])
+        else:
+            gross = s_bo[e] + s_ob[j]
+            depth = min(bg_bid_sz[e], okx_ask_sz[e])
+        trades.append((t_ms[e], d, gross, (t_ms[j] - t_ms[e]) / 1000, depth))
+        pos = j + 1
+    return trades
+
+
+def run_symbol(g, entry_bps, p):
+    out = []
+    for s, e in segments(g.index):
+        out += simulate_segment(g.iloc[s:e], entry_bps, p)
+    return pd.DataFrame(out, columns=["t_ms", "dir", "gross_bps", "hold_s", "depth_usd"])
+
+
+def summarize(tr, days, fee_rt_bps, p):
+    capital = 2 * p["notional_usd_per_leg"] / p["leverage"]
+    if tr.empty or days <= 0:
+        return dict(trades=0, cycles_day=0.0, gross_bps=np.nan, win=np.nan,
+                    net_bps_day=0.0, apr_pct=0.0, hold_min=np.nan, depth_med=np.nan,
+                    spread_usd_day=0.0, fee_usd_day=0.0, net_usd_day=0.0)
+    net = tr["gross_bps"] - fee_rt_bps
+    pnl_usd = (net * p["notional_usd_per_leg"] / 1e4).sum()
+    return dict(
+        trades=len(tr),
+        spread_usd_day=(tr["gross_bps"] * p["notional_usd_per_leg"] / 1e4).sum() / days,
+        fee_usd_day=len(tr) * fee_rt_bps * p["notional_usd_per_leg"] / 1e4 / days,
+        net_usd_day=pnl_usd / days,
+        cycles_day=len(tr) / days,
+        gross_bps=tr["gross_bps"].mean(),
+        win=(net > 0).mean(),
+        net_bps_day=pnl_usd / capital * 1e4 / days,
+        apr_pct=pnl_usd / capital / days * 365 * 100,
+        hold_min=tr["hold_s"].median() / 60,
+        depth_med=tr["depth_usd"].median(),
+    )
+
+
+def spark_series(dev, buckets=240):
+    """把偏离序列压缩成 buckets 段，每段给均值和上下沿，用于报告里的小图。"""
+    dev = dev.dropna()
+    if dev.empty:
+        return []
+    k = np.array_split(np.arange(len(dev)), min(buckets, len(dev)))
+    v = dev.to_numpy()
+    t = dev.index.as_unit("ms").asi8
+    return [[int(t[ix[0]]), round(float(v[ix].mean()), 2), round(float(v[ix].min()), 2),
+             round(float(v[ix].max()), 2)] for ix in k]
+
+
+def fee_scenarios(fees):
+    o, b = fees["okx"], fees["bitget"]
+    taker = 2 * (o["taker"] + b["taker"])
+    maker1 = 2 * min(o["maker"] + b["taker"], b["maker"] + o["taker"])
+    return {"双吃单": taker, "单边挂单": maker1}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default="config.json")
+    ap.add_argument("--data", default="data")
+    ap.add_argument("--symbols", nargs="*")
+    ap.add_argument("--out", default="report.csv")
+    ap.add_argument("--html", default="report.html")
+    args = ap.parse_args()
+
+    cfg = json.load(open(args.config))
+    p = cfg["backtest"]
+    scen = fee_scenarios(cfg["fees_bps"])
+    syms = [s.upper() for s in args.symbols] if args.symbols else None
+
+    df = load_bbo(args.data, syms)
+    rows, sparks = [], {}
+    t_first, t_last = None, None
+    for sym, d in df.groupby("symbol", observed=True):
+        g = build_grid(d, p["grid_ms"], p["stale_ms"])
+        if g is None or len(g) < 1000:
+            print(f"{sym}: 数据不足，跳过")
+            continue
+        t_ms = g.index.as_unit("ms").asi8
+        mid_t = np.median(t_ms)
+        valid_s = sum((t_ms[e - 1] - t_ms[s]) / 1000 for s, e in segments(g.index))
+        days_half = valid_s / 86400 / 2
+
+        sweep = {E: run_symbol(g, E, p) for E in p["entry_bps_grid"]}
+        basis = ((g["okx_bid"] + g["okx_ask"]) - (g["bitget_bid"] + g["bitget_ask"])) / \
+                (g["okx_bid"] + g["okx_ask"] + g["bitget_bid"] + g["bitget_ask"]) * 2e4
+
+        mu = basis.ewm(halflife=pd.Timedelta(minutes=p["mean_halflife_min"]), times=g.index).mean()
+        sparks[sym] = spark_series(basis - mu)
+        t_first = min(t_first or t_ms[0], t_ms[0])
+        t_last = max(t_last or t_ms[-1], t_ms[-1])
+
+        for name, fee in scen.items():
+            best_E, best_is = None, None
+            for E, tr in sweep.items():
+                s_is = summarize(tr[tr["t_ms"] < mid_t], days_half, fee, p)
+                if best_is is None or s_is["apr_pct"] > best_is["apr_pct"]:
+                    best_E, best_is = E, s_is
+            tr = sweep[best_E]
+            if best_is["apr_pct"] <= 0:                 # 前半段没有赚钱的阈值 → 不交易
+                tr = tr.iloc[0:0]
+            s_oos = summarize(tr[tr["t_ms"] >= mid_t], days_half, fee, p)
+            verdict = "做" if best_is["apr_pct"] > 0 and s_oos["apr_pct"] > 0 else "不做"
+            if valid_s / 3600 < p.get("min_hours", 24):
+                verdict = "数据不足"
+            rows.append(dict(
+                symbol=sym, fee_scenario=name, verdict=verdict, fee_rt_bps=fee,
+                hours=round(valid_s / 3600, 1), basis_std_bps=round(basis.std(), 2),
+                entry_bps=best_E if best_is["apr_pct"] > 0 else np.nan,
+                is_apr_pct=round(best_is["apr_pct"], 1),
+                oos_apr_pct=round(s_oos["apr_pct"], 1),
+                oos_cycles_day=round(s_oos["cycles_day"], 1),
+                oos_gross_bps_per_cycle=round(s_oos["gross_bps"], 2),
+                oos_win=round(s_oos["win"], 2) if s_oos["trades"] else np.nan,
+                oos_hold_min=round(s_oos["hold_min"], 1) if s_oos["trades"] else np.nan,
+                oos_depth_med_usd=round(s_oos["depth_med"]) if s_oos["trades"] else np.nan,
+                oos_spread_usd_day=round(s_oos["spread_usd_day"], 2),
+                oos_fee_usd_day=round(s_oos["fee_usd_day"], 2),
+                oos_net_usd_day=round(s_oos["net_usd_day"], 2),
+                oos_net_bps_day=round(s_oos["net_bps_day"], 2),
+            ))
+
+    if not rows:
+        raise SystemExit("没有可分析的品种")
+    rep = pd.DataFrame(rows).sort_values(["fee_scenario", "oos_apr_pct"], ascending=[True, False])
+    rep.to_csv(args.out, index=False, encoding="utf-8-sig")
+
+    notional = p["notional_usd_per_leg"]
+    print(f"\n每腿名义 {notional} USD，{p['leverage']}x 杠杆；年化按占用保证金算。")
+    print("is_ = 前半段（用来挑阈值），oos_ = 后半段（真正要看的）\n")
+    pd.set_option("display.width", 200)
+    pd.set_option("display.max_columns", 20)
+    for name in scen:
+        r = rep[rep["fee_scenario"] == name].drop(columns="fee_scenario")
+        print(f"=== {name}：往返手续费 {scen[name]:.1f} bps ===")
+        print(r.to_string(index=False))
+        thin = r[r["oos_depth_med_usd"] < notional]["symbol"].tolist()
+        if thin:
+            print(f"注意：{' '.join(thin)} 的盘口一档深度中位数小于每腿名义，实际滑点会比回测大")
+        print()
+    import report_html
+    meta = dict(t_first=int(t_first), t_last=int(t_last), notional=notional, leverage=p["leverage"],
+                capital=2 * notional / p["leverage"], latency_ms=p["latency_ms"],
+                scenarios=scen, halflife_min=p["mean_halflife_min"])
+    with open(args.html, "w", encoding="utf-8") as f:
+        f.write(report_html.render(meta, rep, sparks))
+    print(f"已保存 {args.out} 和 {args.html}（用浏览器打开）")
+
+
+if __name__ == "__main__":
+    main()
