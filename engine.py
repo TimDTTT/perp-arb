@@ -58,6 +58,7 @@ class Engine:
         self.trades_path = os.path.join(data_dir, "paper_trades.csv")
         self.syms = {s: Sym(s) for s in symbols}
         self.funding_rates = {}  # (venue, sym) -> (rate, next_ms, interval_h, t_updated)
+        self.settles = {}        # sym -> 最近见过的资金费结算时间（两个交易所合并）
         self.thresholds = {}     # sym -> 入场阈值 或 None（回测判定不做）
         self.threshold_src = "默认"
         self.started_ms = now_ms()
@@ -87,6 +88,8 @@ class Engine:
         self.leverage = bt["leverage"]
         self.capital = 2 * self.notional / self.leverage
         self.max_daily_loss_usd = float(bt.get("max_daily_loss_bps", 100)) * self.capital / 1e4   # 保证金的比例 → USD
+        self.fund_before_ms = float(bt.get("funding_block_before_min", 5)) * 60_000
+        self.fund_after_ms = float(bt.get("funding_block_after_min", 2)) * 60_000
         self.scenarios = fee_scenarios(cfg["fees_bps"])
         self.fee_scenario = pp.get("fee_scenario", "双吃单")
         if self.fee_scenario not in self.scenarios:
@@ -125,10 +128,24 @@ class Engine:
     # ------------------------------------------------------------ 行情输入（与 Recorder 同接口）
     def funding(self, venue, sym, rate, interval_h, next_ms):
         try:
-            self.funding_rates[(venue, sym)] = (float(rate), int(float(next_ms or 0)),
-                                                interval_h, now_ms())
+            nxt = int(float(next_ms or 0))
+            self.funding_rates[(venue, sym)] = (float(rate), nxt, interval_h, now_ms())
         except (TypeError, ValueError):
-            pass
+            return
+        if nxt > 0:
+            s = self.settles.setdefault(sym, set())
+            s.add(nxt)
+            cutoff = now_ms() - 86_400_000
+            for x in [x for x in s if x < cutoff]:
+                s.discard(x)
+
+    def _near_settlement(self, sym, t):
+        """t 是否在资金费结算前 before ～ 结算后 after 的窗口里。没有数据时按整点结算处理。"""
+        S = self.settles.get(sym)
+        if not S:
+            h = (t // 3_600_000) * 3_600_000
+            S = (h, h + 3_600_000)
+        return any(s - self.fund_before_ms <= t <= s + self.fund_after_ms for s in S)
 
     def bbo(self, venue, sym, bid, bid_sz, ask, ask_sz, ts_exch):
         st = self.syms.get(sym)
@@ -181,7 +198,8 @@ class Engine:
         warm = t - st.first_t >= self.warmup_ms
         if st.pos is None:
             E, _ = self.entry_for(st.name)
-            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps or self._tripped(st, t):
+            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps or self._tripped(st, t) \
+                    or self._near_settlement(st.name, t):
                 st.sig = None
                 return
             d = "A" if c["edgeA"] >= E else "B" if c["edgeB"] >= E else None
@@ -321,6 +339,8 @@ class Engine:
                 status = "不做（回测）"
             elif self._tripped(st, t):
                 status = f"熔断：24h 亏 {self._loss_24h(st, t):.1f} USD，暂停开仓"
+            elif self._near_settlement(name, t):
+                status = "资金费结算前后，暂停开仓"
             elif abs(c["basis"]) > self.max_basis_bps:
                 status = f"价格异常 {c['basis']:+.0f} bps，暂停开仓"
             elif t - (st.first_t or t) < self.warmup_ms:

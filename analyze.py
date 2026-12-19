@@ -105,6 +105,28 @@ def first_ge(arr, x):
     return arr[k] if k < len(arr) else None
 
 
+def settle_blocked(t_ms, settles, before_ms, after_ms):
+    """每个时间点是否落在某次资金费结算的 [结算前 before, 结算后 after] 窗口里。"""
+    if settles is None or len(settles) == 0:          # 没有资金费数据：按整点结算处理
+        h0, h1 = (t_ms[0] // 3_600_000) * 3_600_000, (t_ms[-1] // 3_600_000 + 2) * 3_600_000
+        settles = np.arange(h0, h1, 3_600_000)
+    S = np.sort(np.asarray(settles, dtype=np.int64))
+    k = np.searchsorted(S, t_ms - after_ms)            # 第一个 ≥ t − after 的结算时间
+    nxt = np.where(k < len(S), S[np.minimum(k, len(S) - 1)], np.iinfo(np.int64).max)
+    return nxt <= t_ms + before_ms
+
+
+def load_settlements(data_dir):
+    """从 funding.csv 取每个币两个交易所的资金费结算时间。"""
+    p = os.path.join(data_dir, "funding.csv")
+    if not os.path.exists(p):
+        return {}
+    f = pd.read_csv(p, on_bad_lines="skip")
+    f["next_funding_ms"] = pd.to_numeric(f["next_funding_ms"], errors="coerce")
+    f = f[f["next_funding_ms"] > 0]
+    return {s: np.unique(g["next_funding_ms"].to_numpy(np.int64)) for s, g in f.groupby("symbol")}
+
+
 def confirmed(cond, K):
     """cond 在当前点及之前 K 个点都为真（信号持续了 K 个网格）。"""
     if K <= 0:
@@ -141,6 +163,8 @@ def simulate_segment(g, entry_bps, p):
     exit_cost = ((oa - ob) + (ba - bb)) / 2 / ref * 1e4    # 按当前盘口，平仓时要付的两边半个买卖价差之和
     sane = np.abs(basis) <= p.get("max_basis_bps", 200)   # 两边价格差太多（可能不是同一个币）不开仓
     K = max(0, int(round(p.get("confirm_ms", 1000) / p["grid_ms"])))
+    sane &= ~settle_blocked(t_ms, p.get("settles"), p.get("funding_block_before_min", 5) * 60_000,
+                            p.get("funding_block_after_min", 2) * 60_000)   # 资金费结算前后不开仓
     idx = np.arange(n)
     okA = confirmed((s_ob - mu - exit_cost - fee >= entry_bps) & sane, K)
     okB = confirmed((s_bo + mu - exit_cost - fee >= entry_bps) & sane, K)
@@ -244,6 +268,7 @@ def main():
     scen = fee_scenarios(cfg["fees_bps"])
     syms = [s.upper() for s in args.symbols] if args.symbols else None
 
+    settlements = load_settlements(args.data)
     tmp = os.path.join(args.data, "_split")
     sym_list = split_by_symbol(args.data, syms, tmp)
     rows, sparks = [], {}
@@ -260,7 +285,8 @@ def main():
         valid_s = sum((t_ms[e - 1] - t_ms[s]) / 1000 for s, e in segments(g.index))
         days_half = valid_s / 86400 / 2
 
-        sweeps = {name: {E: run_symbol(g, E, dict(p, fee_rt_bps=fee)) for E in p["entry_bps_grid"]}
+        sweeps = {name: {E: run_symbol(g, E, dict(p, fee_rt_bps=fee, settles=settlements.get(sym)))
+                         for E in p["entry_bps_grid"]}
                   for name, fee in scen.items()}
         basis = ((g["okx_bid"] + g["okx_ask"]) - (g["bitget_bid"] + g["bitget_ask"])) / \
                 (g["okx_bid"] + g["okx_ask"] + g["bitget_bid"] + g["bitget_ask"]) * 2e4

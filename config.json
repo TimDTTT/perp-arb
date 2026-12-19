@@ -65,7 +65,9 @@
     "stop_loss_bps": 50,
     "max_basis_bps": 200,
     "confirm_ms": 1000,
-    "max_daily_loss_bps": 100
+    "max_daily_loss_bps": 100,
+    "funding_block_before_min": 5,
+    "funding_block_after_min": 2
   },
   "paper": {
     "fee_scenario": "双吃单",

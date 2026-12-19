@@ -206,6 +206,8 @@
         <label>最长持仓 分钟<input type="number" data-k="backtest.max_hold_min"></label>
         <label>信号确认 ms<input type="number" step="100" data-k="backtest.confirm_ms"><span class="h">信号要持续这么久才开仓，过滤瞬间跳动的报价</span></label>
         <label>单币熔断（保证金的 bps）<input type="number" step="10" data-k="backtest.max_daily_loss_bps"><span class="h">某个币 24h 亏损超过保证金的这个比例就暂停它，100 = 1%，0 = 关闭</span></label>
+        <label>资金费结算前暂停 分钟<input type="number" step="1" data-k="backtest.funding_block_before_min"><span class="h">结算前后价格会跳，容易产生假信号</span></label>
+        <label>资金费结算后暂停 分钟<input type="number" step="1" data-k="backtest.funding_block_after_min"></label>
         <label>止损 bps<input type="number" step="1" data-k="backtest.stop_loss_bps"><span class="h">按当前价平仓的价差亏损超过这个值就平仓，0 = 不止损</span></label>
         <label>价格异常 bps<input type="number" step="10" data-k="backtest.max_basis_bps"><span class="h">两边价差超过这个值时暂停开仓</span></label>
         <label>行情过期 ms<input type="number" data-k="backtest.stale_ms"><span class="h">超过这个时间没更新就不交易</span></label>

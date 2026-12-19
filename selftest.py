@@ -184,7 +184,8 @@ def test_stop_loss_live():
     import json as _json
     from engine import Engine
     cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
-    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200, confirm_ms=0)
+    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200, confirm_ms=0,
+                           funding_block_before_min=0, funding_block_after_min=0)
     cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
 
     async def run(d):
@@ -252,7 +253,8 @@ def test_breaker_live():
     from engine import Engine
     cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
     cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=500, confirm_ms=0,
-                           max_daily_loss_bps=100, notional_usd_per_leg=2000, leverage=2)
+                           max_daily_loss_bps=100, notional_usd_per_leg=2000, leverage=2,
+                           funding_block_before_min=0, funding_block_after_min=0)
     cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
 
     async def run(d):
@@ -278,6 +280,45 @@ def test_breaker_live():
     print(f"熔断测试 OK：亏 {sum(losses):.1f} USD（{len(losses)} 笔）后停止开仓")
 
 
+def test_funding_window():
+    """资金费结算前 5 分钟到结算后 2 分钟不开仓（回测和实时引擎）。"""
+    import asyncio
+    import json as _json
+    import time as _time
+    from engine import Engine
+    # 回测：结算时间点附近的跳动不开仓，其他时间正常开仓
+    t = np.array([0, 4 * 60_000, 6 * 60_000, 11 * 60_000, 13 * 60_000]) + 1_700_000_000_000
+    blocked = analyze.settle_blocked(t, [1_700_000_000_000 + 10 * 60_000], 5 * 60_000, 2 * 60_000)
+    assert blocked.tolist() == [False, False, True, True, False], blocked
+    hourly = analyze.settle_blocked(np.array([3_600_000 * 5 - 60_000, 3_600_000 * 5 + 30 * 60_000]), None,
+                                    5 * 60_000, 2 * 60_000)
+    assert hourly.tolist() == [True, False]          # 没有数据时按整点结算处理
+
+    # 实时：告诉引擎 1 分钟后结算 → 有信号也不开仓
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg["backtest"].update(latency_ms=0, confirm_ms=0, funding_block_before_min=5, funding_block_after_min=2)
+    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
+
+    async def run(d, settle_in_ms):
+        e = Engine(cfg, ["XYZ"], d, warmup_override_min=0)
+        e.funding("okx", "XYZ", 0.0001, 8, int(_time.time() * 1000) + settle_in_ms)
+        def quote(okx_bps):
+            p = 100 * (1 + okx_bps * 1e-4)
+            e.bbo("bitget", "XYZ", 100.0, 1e4, 100.0, 1e4, 0)
+            e.bbo("okx", "XYZ", p, 1e4, p, 1e4, 0)
+        quote(0); quote(40); quote(40)
+        await asyncio.sleep(0.05)
+        return e.syms["XYZ"].pos, e.state()["rows"][0]["status"]
+
+    with tempfile.TemporaryDirectory() as d:
+        pos, status = asyncio.run(run(d, 60_000))
+    assert pos is None and "资金费" in status, status
+    with tempfile.TemporaryDirectory() as d:
+        pos, _ = asyncio.run(run(d, 30 * 60_000))   # 30 分钟后才结算 → 正常开仓
+    assert pos is not None
+    print("资金费结算窗口测试 OK：结算前后不开仓，其他时间正常")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -290,4 +331,5 @@ if __name__ == "__main__":
     test_cost_aware_entry()
     test_flicker_filter()
     test_breaker_live()
+    test_funding_window()
     print("全部通过")
