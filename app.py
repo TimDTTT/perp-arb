@@ -185,8 +185,9 @@ class App:
 
 
 DEFAULTS = {
-    "paper": {"fee_scenario": "双吃单", "default_entry_bps": 25, "use_backtest_thresholds": True},
-    "backtest": {"stop_loss_bps": 50, "max_basis_bps": 200, "min_hours": 24},
+    "paper": {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": True},
+    "backtest": {"stop_loss_bps": 50, "max_basis_bps": 200, "min_hours": 24, "confirm_ms": 1000,
+                 "max_daily_loss_bps": 100},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 
@@ -215,7 +216,8 @@ def validate_config(c):
     need = {"grid_ms": (50, 5000), "latency_ms": (0, 10000), "stale_ms": (200, 60000),
             "mean_halflife_min": (1, 1440), "warmup_min": (0, 1440), "max_hold_min": (1, 10080),
             "notional_usd_per_leg": (10, 10_000_000), "leverage": (1, 20),
-            "stop_loss_bps": (0, 10000), "max_basis_bps": (10, 100000)}
+            "stop_loss_bps": (0, 10000), "max_basis_bps": (10, 100000), "confirm_ms": (0, 60000),
+            "max_daily_loss_bps": (0, 10000)}
     for k, (lo, hi) in need.items():
         if not isinstance(bt.get(k), (int, float)) or not lo <= bt[k] <= hi:
             raise ValueError(f"backtest.{k} 应在 {lo}–{hi} 之间")

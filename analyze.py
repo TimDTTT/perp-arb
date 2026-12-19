@@ -6,8 +6,10 @@ OKX / Bitget 永续价差回测
 
 策略（一次只持一笔仓，每个品种独立）：
   basis = (OKX 中间价 − Bitget 中间价) / 参考价，单位 bps；mu = basis 的指数加权均值
-  方向 A：OKX 偏贵 → 卖 OKX、买 Bitget。条件：可成交价差 (OKX bid − Bitget ask) − mu ≥ 入场阈值
-  方向 B：Bitget 偏贵 → 卖 Bitget、买 OKX。条件：可成交价差 (Bitget bid − OKX ask) + mu ≥ 入场阈值
+  预期净利 = 可成交价差偏离均值 − 平仓时还要付的买卖价差 − 往返手续费
+  方向 A：OKX 偏贵 → 卖 OKX、买 Bitget。条件：(OKX bid − Bitget ask) − mu − 平仓成本 − 手续费 ≥ 阈值
+  方向 B：Bitget 偏贵 → 卖 Bitget、买 OKX。条件：(Bitget bid − OKX ask) + mu − 平仓成本 − 手续费 ≥ 阈值
+  信号要连续保持 confirm_ms 毫秒才开仓（过滤瞬间跳动的报价）
   平仓：basis 回到 mu，或者持仓超过 max_hold
   成交价：信号出现后再过 latency_ms，按当时的对手价成交（两腿都按吃单价算，偏保守）
 
@@ -25,6 +27,8 @@ import shutil
 
 import numpy as np
 import pandas as pd
+
+RULE_VERSION = 2   # 入场规则版本：2 = 按预期净利（扣平仓成本和手续费）入场
 
 
 def bbo_files(data_dir):
@@ -101,6 +105,16 @@ def first_ge(arr, x):
     return arr[k] if k < len(arr) else None
 
 
+def confirmed(cond, K):
+    """cond 在当前点及之前 K 个点都为真（信号持续了 K 个网格）。"""
+    if K <= 0:
+        return cond
+    cs = np.concatenate([[0], np.cumsum(cond.astype(np.int64))])
+    out = np.zeros(len(cond), dtype=bool)
+    out[K:] = (cs[K + 1:] - cs[:-K - 1]) == K + 1
+    return out
+
+
 def simulate_segment(g, entry_bps, p):
     """返回该段的交易列表 [(t_entry, direction, gross_bps, hold_s, depth_usd)]"""
     n = len(g)
@@ -123,10 +137,15 @@ def simulate_segment(g, entry_bps, p):
     bg_bid_sz, bg_ask_sz = g["bitget_bid_sz_usd"].to_numpy(), g["bitget_ask_sz_usd"].to_numpy()
 
     stop = p.get("stop_loss_bps", 50)
+    fee = p.get("fee_rt_bps", 0.0)
+    exit_cost = ((oa - ob) + (ba - bb)) / 2 / ref * 1e4    # 按当前盘口，平仓时要付的两边半个买卖价差之和
     sane = np.abs(basis) <= p.get("max_basis_bps", 200)   # 两边价格差太多（可能不是同一个币）不开仓
+    K = max(0, int(round(p.get("confirm_ms", 1000) / p["grid_ms"])))
     idx = np.arange(n)
-    candA = idx[(s_ob - mu >= entry_bps) & sane & (idx >= warm) & (idx < n - 1 - L)]
-    candB = idx[(s_bo + mu >= entry_bps) & sane & (idx >= warm) & (idx < n - 1 - L)]
+    okA = confirmed((s_ob - mu - exit_cost - fee >= entry_bps) & sane, K)
+    okB = confirmed((s_bo + mu - exit_cost - fee >= entry_bps) & sane, K)
+    candA = idx[okA & (idx >= warm) & (idx < n - 1 - L)]
+    candB = idx[okB & (idx >= warm) & (idx < n - 1 - L)]
     exitA = idx[basis <= mu]
     exitB = idx[basis >= mu]
 
@@ -241,7 +260,8 @@ def main():
         valid_s = sum((t_ms[e - 1] - t_ms[s]) / 1000 for s, e in segments(g.index))
         days_half = valid_s / 86400 / 2
 
-        sweep = {E: run_symbol(g, E, p) for E in p["entry_bps_grid"]}
+        sweeps = {name: {E: run_symbol(g, E, dict(p, fee_rt_bps=fee)) for E in p["entry_bps_grid"]}
+                  for name, fee in scen.items()}
         basis = ((g["okx_bid"] + g["okx_ask"]) - (g["bitget_bid"] + g["bitget_ask"])) / \
                 (g["okx_bid"] + g["okx_ask"] + g["bitget_bid"] + g["bitget_ask"]) * 2e4
 
@@ -251,6 +271,7 @@ def main():
         t_last = max(t_last or t_ms[-1], t_ms[-1])
 
         for name, fee in scen.items():
+            sweep = sweeps[name]
             best_E, best_is = None, None
             for E, tr in sweep.items():
                 s_is = summarize(tr[tr["t_ms"] < mid_t], days_half, fee, p)
@@ -264,7 +285,7 @@ def main():
             if valid_s / 3600 < p.get("min_hours", 24):
                 verdict = "数据不足"
             rows.append(dict(
-                symbol=sym, fee_scenario=name, verdict=verdict, fee_rt_bps=fee,
+                symbol=sym, fee_scenario=name, verdict=verdict, fee_rt_bps=fee, rule_version=RULE_VERSION,
                 hours=round(valid_s / 3600, 1), basis_std_bps=round(basis.std(), 2),
                 entry_bps=best_E if best_is["apr_pct"] > 0 else np.nan,
                 is_apr_pct=round(best_is["apr_pct"], 1),

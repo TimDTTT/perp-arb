@@ -125,7 +125,7 @@ const COLS = [
   { k: "oos_fee_usd_day", t: "手续费", s: "USD/天 · 往返",
     f: r => `${fmt(r.oos_fee_usd_day, 2)}<span class="s">${fmt(r.fee_rt_bps, 1)} bps</span>` },
   { k: "oos_cycles_day", t: "24h 循环", f: r => fmt(r.oos_cycles_day, 1) },
-  { k: "oos_gross_bps_per_cycle", t: "每笔毛利", s: "bps · 入场阈值",
+  { k: "oos_gross_bps_per_cycle", t: "每笔毛利", s: "bps · 预期净利阈值",
     f: r => `${fmt(r.oos_gross_bps_per_cycle, 1)}<span class="s">${r.entry_bps == null || Number.isNaN(r.entry_bps) ? "—" : "≥ " + r.entry_bps}</span>` },
   { k: "oos_win", t: "胜率", f: r => r.oos_win == null || Number.isNaN(r.oos_win) ? "—" : Math.round(r.oos_win * 100) + "%" },
   { k: "oos_hold_min", t: "持仓", s: "分钟中位", f: r => fmt(r.oos_hold_min, 1) },

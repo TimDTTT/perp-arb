@@ -47,6 +47,7 @@
     "warmup_min": 60,
     "max_hold_min": 240,
     "entry_bps_grid": [
+      2,
       4,
       6,
       8,
@@ -56,18 +57,19 @@
       20,
       25,
       30,
-      40,
-      60
+      40
     ],
     "notional_usd_per_leg": 2000,
     "leverage": 2,
     "min_hours": 24,
     "stop_loss_bps": 50,
-    "max_basis_bps": 200
+    "max_basis_bps": 200,
+    "confirm_ms": 1000,
+    "max_daily_loss_bps": 100
   },
   "paper": {
     "fee_scenario": "双吃单",
-    "default_entry_bps": 25,
+    "default_entry_bps": 8,
     "use_backtest_thresholds": true
   },
   "keep_days": 30

@@ -3,8 +3,10 @@
 
 规则（和回测一致）：
   basis = (OKX 中间价 − Bitget 中间价) / 参考价（bps），mu = basis 的时间加权指数均值
-  方向 A：(OKX bid − Bitget ask) − mu ≥ 阈值 → 卖 OKX、买 Bitget
-  方向 B：(Bitget bid − OKX ask) + mu ≥ 阈值 → 卖 Bitget、买 OKX
+  预期净利 = 可成交价差偏离均值 − 平仓时要付的买卖价差 − 往返手续费
+  方向 A：(OKX bid − Bitget ask) − mu − 平仓成本 − 手续费 ≥ 阈值 → 卖 OKX、买 Bitget
+  方向 B：(Bitget bid − OKX ask) + mu − 平仓成本 − 手续费 ≥ 阈值 → 卖 Bitget、买 OKX
+  信号要连续保持 confirm_ms 才开仓；单币 24h 亏损超过上限时熔断，暂停开仓
   平仓：basis 回到 mu，或持仓超过 max_hold
   成交：信号出现后等 latency_ms，按当时的对手价成交
 资金费：持仓跨过结算时间时按当时的费率记账（估算）。
@@ -45,6 +47,8 @@ class Sym:
         self.pos = None
         self.pending = False
         self.cur = None          # 最近一次计算结果
+        self.sig = None          # (方向, 信号开始时间)：用于确认信号持续
+        self.closed = deque()    # (平仓时间, 净收益 USD)，用于 24h 熔断
 
 
 class Engine:
@@ -59,6 +63,10 @@ class Engine:
         self.started_ms = now_ms()
         self.warmup_override_min = warmup_override_min
         self.trades = self._load_trades()
+        cutoff = now_ms() - 86_400_000
+        for tr in self.trades:
+            if tr["symbol"] in self.syms and tr["t_close"] >= cutoff:
+                self.syms[tr["symbol"]].closed.append((tr["t_close"], tr["net_usd"]))
         self.reload(cfg)
 
     # ------------------------------------------------------------ 参数
@@ -71,18 +79,20 @@ class Engine:
                           else bt["warmup_min"]) * 60_000
         self.max_hold_ms = bt["max_hold_min"] * 60_000
         self.stop_loss_bps = float(bt.get("stop_loss_bps", 50))
+        self.confirm_ms = float(bt.get("confirm_ms", 1000))
         self.max_basis_bps = float(bt.get("max_basis_bps", 200))
         self.latency_s = bt["latency_ms"] / 1000
         self.stale_ms = bt["stale_ms"]
         self.notional = bt["notional_usd_per_leg"]
         self.leverage = bt["leverage"]
         self.capital = 2 * self.notional / self.leverage
+        self.max_daily_loss_usd = float(bt.get("max_daily_loss_bps", 100)) * self.capital / 1e4   # 保证金的比例 → USD
         self.scenarios = fee_scenarios(cfg["fees_bps"])
         self.fee_scenario = pp.get("fee_scenario", "双吃单")
         if self.fee_scenario not in self.scenarios:
             self.fee_scenario = next(iter(self.scenarios))
         self.fee_rt = self.scenarios[self.fee_scenario]
-        self.default_entry = float(pp.get("default_entry_bps", 25))
+        self.default_entry = float(pp.get("default_entry_bps", 8))
         self.use_bt = bool(pp.get("use_backtest_thresholds", True))
         self.load_thresholds()
 
@@ -95,6 +105,9 @@ class Engine:
         try:
             rep = pd.read_csv(path)
             rep = rep[rep["fee_scenario"] == self.fee_scenario]
+            if "rule_version" not in rep.columns or (rep["rule_version"] < 2).any():
+                log.warning("回测报告是旧版入场规则生成的，不采用，请重新运行回测")
+                return
             for r in rep.itertuples():
                 if r.verdict not in ("做", "不做"):        # 数据不足：不采用，继续用默认阈值
                     continue
@@ -139,7 +152,8 @@ class Engine:
         bb, ba = st.bg[0], st.bg[1]
         ref = (ob + oa + bb + ba) / 4
         return dict(s_ob=(ob - ba) / ref * 1e4, s_bo=(bb - oa) / ref * 1e4,
-                    basis=((ob + oa) - (bb + ba)) / 2 / ref * 1e4)
+                    basis=((ob + oa) - (bb + ba)) / 2 / ref * 1e4,
+                    exit_cost=((oa - ob) + (ba - bb)) / 2 / ref * 1e4)
 
     def _tick(self, st, t):
         c = self._calc(st, t)
@@ -153,10 +167,11 @@ class Engine:
             st.mu += a * (c["basis"] - st.mu)
             st.mu_t = t
         mu = st.mu
-        c.update(mu=mu, dev=c["basis"] - mu, upA=c["s_ob"] - mu, upB=c["s_bo"] + mu, t=t)
+        cost = c["exit_cost"] + self.fee_rt
+        c.update(mu=mu, dev=c["basis"] - mu, edgeA=c["s_ob"] - mu - cost, edgeB=c["s_bo"] + mu - cost, t=t)
         st.cur = c
         if t - st.last_sample >= 1000:
-            st.hist.append((t, round(c["dev"], 2), round(c["upA"], 2), round(c["upB"], 2)))
+            st.hist.append((t, round(c["dev"], 2), round(c["edgeA"], 2), round(c["edgeB"], 2)))
             st.last_sample = t
 
         if st.pos:
@@ -166,12 +181,17 @@ class Engine:
         warm = t - st.first_t >= self.warmup_ms
         if st.pos is None:
             E, _ = self.entry_for(st.name)
-            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps:
+            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps or self._tripped(st, t):
+                st.sig = None
                 return
-            if c["upA"] >= E:
-                self._schedule(st, "open", "A")
-            elif c["upB"] >= E:
-                self._schedule(st, "open", "B")
+            d = "A" if c["edgeA"] >= E else "B" if c["edgeB"] >= E else None
+            if d is None:
+                st.sig = None
+            elif st.sig is None or st.sig[0] != d:
+                st.sig = (d, t)                              # 信号刚出现，先等确认
+            elif t - st.sig[1] >= self.confirm_ms:
+                st.sig = None
+                self._schedule(st, "open", d)
         else:
             d = st.pos["dir"]
             held = t - st.pos["t_open"]
@@ -219,6 +239,7 @@ class Engine:
                   net_usd=round(spread_usd - fee_usd + p["funding_usd"], 4),
                   notional=self.notional, reason=reason)
         st.pos = None
+        st.closed.append((t, tr["net_usd"]))
         self.trades.append(tr)
         new = not os.path.exists(self.trades_path)
         with open(self.trades_path, "a", newline="") as f:
@@ -227,6 +248,15 @@ class Engine:
                 w.writeheader()
             w.writerow(tr)
         log.info("模拟平仓 %s %s 毛利 %.2f bps 净 %.3f USD", st.name, tr["dir"], gross, tr["net_usd"])
+
+    def _loss_24h(self, st, t):
+        while st.closed and st.closed[0][0] < t - 86_400_000:
+            st.closed.popleft()
+        return sum(x[1] for x in st.closed)
+
+    def _tripped(self, st, t):
+        """熔断：这个币过去 24h 已实现亏损超过上限。"""
+        return self.max_daily_loss_usd > 0 and self._loss_24h(st, t) <= -self.max_daily_loss_usd
 
     def _credit_funding(self, st, t):
         p = st.pos
@@ -258,6 +288,7 @@ class Engine:
             os.rename(self.trades_path, self.trades_path + f".{int(time.time())}.bak")
         for st in self.syms.values():
             st.pos = None
+            st.closed.clear()
 
     # ------------------------------------------------------------ 给网页的数据
     def _unrealized(self, st):
@@ -288,6 +319,8 @@ class Engine:
                 status = "持仓 A（空OKX 多Bitget）" if st.pos["dir"] == "A" else "持仓 B（空Bitget 多OKX）"
             elif E is None:
                 status = "不做（回测）"
+            elif self._tripped(st, t):
+                status = f"熔断：24h 亏 {self._loss_24h(st, t):.1f} USD，暂停开仓"
             elif abs(c["basis"]) > self.max_basis_bps:
                 status = f"价格异常 {c['basis']:+.0f} bps，暂停开仓"
             elif t - (st.first_t or t) < self.warmup_ms:
@@ -301,7 +334,8 @@ class Engine:
                 entry_bps=E, entry_src=src,
                 okx=st.okx[:2] if st.okx else None, bitget=st.bg[:2] if st.bg else None,
                 basis=c and round(c["basis"], 2), mu=c and round(c["mu"], 2), dev=c and round(c["dev"], 2),
-                upA=c and round(c["upA"], 2), upB=c and round(c["upB"], 2),
+                edgeA=c and round(c["edgeA"], 2), edgeB=c and round(c["edgeB"], 2),
+                exit_cost=c and round(c["exit_cost"], 2),
                 funding_okx=fo and fo[0], funding_bitget=fb and fb[0],
                 d_spread=round(spread, 4), d_fee=round(fee, 4), d_funding=round(fund, 4),
                 d_net=round(net, 4), d_cycles=len(trs),

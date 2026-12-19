@@ -122,7 +122,7 @@
           <th>24h 循环</th>
           <th>真实年化<span class="s">24h</span></th>
           <th>浮动盈亏<span class="s">当前持仓</span></th>
-          <th>入场阈值<span class="s">bps · 来源</span></th>
+          <th>入场阈值<span class="s">预期净利 bps · 来源</span></th>
         </tr></thead>
         <tbody id="ovBody"></tbody>
       </table>
@@ -146,16 +146,17 @@
           <div id="spChart"></div>
           <div class="legendline">
             <span><span class="sw" style="background:#338ced"></span>价差偏离均值（中线）</span>
-            <span><span class="sw" style="background:rgba(51,140,237,.25)"></span>可成交区间（含两边买卖价差）</span>
+            <span><span class="sw" style="background:rgba(51,140,237,.25)"></span>扣除开平仓成本和手续费后的区间</span>
             <span><span class="sw" style="border-top:1px dashed #9c9c9c;height:0;border-radius:0"></span>入场阈值</span>
             <span><span class="sw" style="background:rgba(239,239,239,.09)"></span>模拟持仓时段</span>
           </div>
           <div class="kv" id="spKv"></div>
         </div>
         <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7">
-          <b style="color:var(--ink);font-weight:500">怎么看：</b>浅色带的<b style="color:var(--ink);font-weight:500">下沿</b>碰到上方虚线 → 卖 OKX、买 Bitget（方向 A）；
-          <b style="color:var(--ink);font-weight:500">上沿</b>碰到下方虚线 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
-          带子越宽，说明两边盘口的买卖价差越大，越难赚钱。
+          <b style="color:var(--ink);font-weight:500">怎么看：</b>浅色带已经扣掉了开仓、平仓两次买卖价差和往返手续费。
+          <b style="color:var(--ink);font-weight:500">下沿</b>在上方虚线以上持续 1 秒 → 卖 OKX、买 Bitget（方向 A）；
+          <b style="color:var(--ink);font-weight:500">上沿</b>在下方虚线以下持续 1 秒 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
+          带子越宽，说明交易成本越高；带子始终够不到虚线的币，就是做不了的币。
         </div>
       </div>
     </div>
@@ -188,8 +189,8 @@
       <div class="form">
         <label>手续费情景<select data-k="paper.fee_scenario"><option>双吃单</option><option>单边挂单</option></select>
           <span class="h">双吃单最保守；单边挂单假设挂单都能成交</span></label>
-        <label>默认入场阈值 bps<input type="number" step="1" data-k="paper.default_entry_bps">
-          <span class="h">没有回测结果的品种用这个</span></label>
+        <label>默认入场阈值（预期净利）bps<input type="number" step="1" data-k="paper.default_entry_bps">
+          <span class="h">价差偏离扣掉开平仓的买卖价差和手续费后，还要剩这么多才开仓。没有回测结果的品种用这个</span></label>
         <label style="align-self:center"><input type="checkbox" data-k="paper.use_backtest_thresholds">使用回测挑出的阈值
           <span class="h">回测判定"不做"的品种会停止模拟交易</span></label>
       </div>
@@ -203,6 +204,8 @@
         <label>均值半衰期 分钟<input type="number" data-k="backtest.mean_halflife_min"></label>
         <label>预热 分钟<input type="number" data-k="backtest.warmup_min"><span class="h">启动后多久才开始交易</span></label>
         <label>最长持仓 分钟<input type="number" data-k="backtest.max_hold_min"></label>
+        <label>信号确认 ms<input type="number" step="100" data-k="backtest.confirm_ms"><span class="h">信号要持续这么久才开仓，过滤瞬间跳动的报价</span></label>
+        <label>单币熔断（保证金的 bps）<input type="number" step="10" data-k="backtest.max_daily_loss_bps"><span class="h">某个币 24h 亏损超过保证金的这个比例就暂停它，100 = 1%，0 = 关闭</span></label>
         <label>止损 bps<input type="number" step="1" data-k="backtest.stop_loss_bps"><span class="h">按当前价平仓的价差亏损超过这个值就平仓，0 = 不止损</span></label>
         <label>价格异常 bps<input type="number" step="10" data-k="backtest.max_basis_bps"><span class="h">两边价差超过这个值时暂停开仓</span></label>
         <label>行情过期 ms<input type="number" data-k="backtest.stale_ms"><span class="h">超过这个时间没更新就不交易</span></label>
@@ -433,7 +436,7 @@ async function refreshSpread() {
     empty: "等待行情……",
     tipFn: i => {
       const p = P[i], t = h.trades.find(t => p[0] >= t.t_open && p[0] <= (t.t_close || Infinity));
-      return `${tm(p[0])}<br>偏离均值 <b>${fmt(p[1], 1, true)}</b> bps<br>可成交区间 ${fmt(p[2], 1, true)} … ${fmt(-p[3], 1, true)}` +
+      return `${tm(p[0])}<br>偏离均值 <b>${fmt(p[1], 1, true)}</b> bps<br>方向 A 预期净利 ${fmt(p[2], 1, true)} · 方向 B ${fmt(p[3], 1, true)}` +
         (t ? `<br><span class="muted">持仓 ${t.dir === "A" ? "A 空OKX多Bitget" : "B 空Bitget多OKX"}${isNum(t.net_usd) ? ` · 净 ${fmt(t.net_usd, 2, true)} USD` : " · 未平仓"}</span>` : "");
     },
   });
@@ -442,9 +445,9 @@ async function refreshSpread() {
     ["OKX 买一 / 卖一", row.okx ? `${px(row.okx[0])} / ${px(row.okx[1])}` : "—"],
     ["Bitget 买一 / 卖一", row.bitget ? `${px(row.bitget[0])} / ${px(row.bitget[1])}` : "—"],
     ["价差 / 均值", `${fmt(row.basis, 2, true)} / ${fmt(row.mu, 2, true)} bps`],
-    ["方向 A 距阈值", E === null || !isNum(row.upA) ? "—" : `${fmt(row.upA, 1, true)} / ${fmt(E, 0)} bps`],
-    ["方向 B 距阈值", E === null || !isNum(row.upB) ? "—" : `${fmt(row.upB, 1, true)} / ${fmt(E, 0)} bps`],
-    ["往返手续费", `${fmt(h.fee_rt, 1)} bps`],
+    ["方向 A 预期净利 / 阈值", E === null || !isNum(row.edgeA) ? "—" : `${fmt(row.edgeA, 1, true)} / ${fmt(E, 0)} bps`],
+    ["方向 B 预期净利 / 阈值", E === null || !isNum(row.edgeB) ? "—" : `${fmt(row.edgeB, 1, true)} / ${fmt(E, 0)} bps`],
+    ["往返手续费 · 平仓成本", `${fmt(h.fee_rt, 1)} · ${fmt(row.exit_cost, 1)} bps`],
     ["资金费 OKX / Bitget", `${pct(row.funding_okx)} / ${pct(row.funding_bitget)}`],
     ["24h 循环 · 净收益", `${row.d_cycles ?? 0} · ${fmt(row.d_net, 2, true)} USD`],
   ];

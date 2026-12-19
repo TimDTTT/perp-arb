@@ -184,8 +184,8 @@ def test_stop_loss_live():
     import json as _json
     from engine import Engine
     cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
-    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200)
-    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 25, "use_backtest_thresholds": False}
+    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200, confirm_ms=0)
+    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
 
     async def run(d):
         e = Engine(cfg, ["XYZ"], d, warmup_override_min=0)
@@ -194,7 +194,8 @@ def test_stop_loss_live():
             e.bbo("bitget", "XYZ", 100.0, 1e4, 100.0, 1e4, 0)
             e.bbo("okx", "XYZ", p, 1e4, p, 1e4, 0)
         quote(0)
-        quote(40)                                    # 触发方向 A 开仓
+        quote(40)                                    # 预期净利 40 − 22 = 18 ≥ 8：出现信号
+        quote(40)                                    # 信号确认 → 开仓
         await asyncio.sleep(0.05)
         assert e.syms["XYZ"].pos is not None, "应该已开仓"
         quote(120)                                   # 价差继续扩大
@@ -208,6 +209,75 @@ def test_stop_loss_live():
     print(f"实时止损测试 OK：平仓原因 {trades[0]['reason']}，毛利 {trades[0]['gross_bps']:.1f} bps")
 
 
+def _osc_case(half_spread_bps, fee, spike=False, confirm_ms=1000, latency_ms=300):
+    """价差每 5 分钟在 ±45 bps 之间来回（或者只是 200ms 的瞬间跳动），盘口半价差可调。"""
+    n = 6 * 3600 * 5
+    t = 1_700_000_000_000 + np.arange(n) * 200
+    bg = np.full(n, 100.0)
+    k = np.arange(n)
+    if spike:
+        dev = np.where(k % 1500 == 0, 60.0, 0.0)              # 每 5 分钟跳 60 bps，只持续一个点
+    else:
+        dev = np.where((k * 200 // 300_000) % 2 == 1, 45.0, -45.0)
+    okx = bg * (1 + dev * 1e-4)
+    with tempfile.TemporaryDirectory() as d:
+        write_bbo(os.path.join(d, "bbo_x.csv"), t, okx, bg, half_spread_bps=half_spread_bps)
+        g = analyze.build_grid(analyze.load_bbo(d), 200, 2000)
+        return analyze.run_symbol(g, 8, dict(P, fee_rt_bps=fee, confirm_ms=confirm_ms, latency_ms=latency_ms))
+
+
+def test_cost_aware_entry():
+    """同样 ±45 bps 的摆动：盘口窄时能赚；盘口宽（平仓还要付 30 bps）时不应开仓。"""
+    narrow = _osc_case(half_spread_bps=1, fee=22)
+    wide = _osc_case(half_spread_bps=15, fee=22)
+    assert len(narrow) > 10 and (narrow["gross_bps"] - 22).mean() > 8, narrow["gross_bps"].describe()
+    assert wide.empty, wide
+    print(f"成本测试 OK：盘口窄时 {len(narrow)} 笔、每笔净 {(narrow['gross_bps'] - 22).mean():.1f} bps；"
+          f"盘口宽时不开仓")
+
+
+def test_flicker_filter():
+    """报价瞬间跳 60 bps 又回去：不确认会追进去亏钱，确认 1 秒后不开仓。"""
+    raw = _osc_case(half_spread_bps=1, fee=22, spike=True, confirm_ms=0)
+    conf = _osc_case(half_spread_bps=1, fee=22, spike=True, confirm_ms=1000)
+    assert len(raw) > 5 and (raw["gross_bps"] - 22).mean() < 0, raw
+    assert conf.empty, conf
+    print(f"瞬间跳动测试 OK：不确认时 {len(raw)} 笔、每笔净 {(raw['gross_bps'] - 22).mean():.1f} bps；确认后不开仓")
+
+
+def test_breaker_live():
+    """实时引擎：一个币连续亏损超过熔断线后，不再开仓。"""
+    import asyncio
+    import json as _json
+    from engine import Engine
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=500, confirm_ms=0,
+                           max_daily_loss_bps=100, notional_usd_per_leg=2000, leverage=2)
+    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
+
+    async def run(d):
+        e = Engine(cfg, ["XYZ"], d, warmup_override_min=0)
+        def quote(okx_bps):
+            p = 100 * (1 + okx_bps * 1e-4)
+            e.bbo("bitget", "XYZ", 100.0, 1e4, 100.0, 1e4, 0)
+            e.bbo("okx", "XYZ", p, 1e4, p, 1e4, 0)
+        quote(0)
+        for _ in range(10):                          # 每轮：开仓 → 价差继续扩大 → 止损，每次约亏 (60+22) bps
+            quote(40); quote(40)
+            await asyncio.sleep(0.02)
+            quote(100)
+            await asyncio.sleep(0.02)
+            quote(0); await asyncio.sleep(0.02)
+        return e, e.state()
+
+    with tempfile.TemporaryDirectory() as d:
+        e, st = asyncio.run(run(d))
+    losses = [t["net_usd"] for t in e.trades]
+    assert 1 <= len(losses) <= 2 and sum(losses) <= -20, losses          # 熔断线 = 2000 × 1% = 20 USD
+    assert st["rows"][0]["status"].startswith("熔断"), st["rows"][0]["status"]
+    print(f"熔断测试 OK：亏 {sum(losses):.1f} USD（{len(losses)} 笔）后停止开仓")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -217,4 +287,7 @@ if __name__ == "__main__":
     test_latency_hurts()
     test_stop_loss_backtest()
     test_stop_loss_live()
+    test_cost_aware_entry()
+    test_flicker_filter()
+    test_breaker_live()
     print("全部通过")
