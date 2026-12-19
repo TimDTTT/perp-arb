@@ -84,10 +84,12 @@ TEMPLATE = r"""<!DOCTYPE html>
     <b>怎么读：</b>入场阈值只用前半段数据挑选，表里的收益、循环、胜率都是<b>后半段（样本外）</b>的结果，换算成每天。
     "前半段年化"和样本外差很多，说明阈值是碰运气挑出来的。<br>
     <b>结论"做"</b>：前后两半都赚钱。<b>"数据不足"</b>：有效数据少于 24 小时，模拟交易继续用默认阈值。<b>每笔毛利</b>必须明显大于往返手续费才有意义。
-    <span class="thin">⚠ 深度</span>：开仓时一档深度中位数小于每腿名义金额，实际滑点会比回测大。<br>
+    <span class="thin">⚠ 深度</span>：开仓时一档深度中位数小于每腿名义金额，回测已经按一档的量缩小了下单金额，所以这个币赚得少。<br>
     <b>价差偏离</b>小图：OKX 相对 Bitget 的价差减去它的 __HL__ 分钟均值（bps），线是均值，浅色带是区间，虚线是入场阈值。
     碰到虚线的次数越多，循环越多。<br>
-    <b>未计入：</b>资金费（数据已采集，第二阶段加入）、超过一档深度的冲击成本、两个交易所之间划转资金的费用。
+    <b>"交易太少"</b>：赚钱但前后半段有一边不足 5 笔，可能只是运气，模拟交易继续用默认阈值。<br>
+    <b>已计入：</b>手续费、买卖价差、下单延迟、资金费（按结算前的预测费率）、下单金额不超过盘口一档的量。
+    <b>未计入：</b>一边成交另一边没成交的风险、两个交易所之间划转资金的费用。
   </div>
 </div>
 <div id="tip"></div>
@@ -118,13 +120,15 @@ document.getElementById("meta").textContent =
 const COLS = [
   { k: "symbol", t: "品种", f: r => `<span class="sym">${r.symbol}</span>` },
   { k: "verdict", t: "结论", f: r => r.verdict === "做" ? '<span class="badge go">✓ 做</span>'
-      : r.verdict === "数据不足" ? `<span class="badge no" title="有效数据 ${r.hours} 小时，不足以判断">数据不足</span>` : '<span class="badge no">不做</span>' },
+      : r.verdict === "数据不足" ? `<span class="badge no" title="有效数据 ${r.hours} 小时，不足以判断">数据不足</span>`
+      : r.verdict === "交易太少" ? `<span class="badge no" title="赚钱，但样本外只有 ${r.oos_trades} 笔，可能只是运气">交易太少</span>` : '<span class="badge no">不做</span>' },
   { k: "oos_net_usd_day", t: "净收益", s: "bps/天 · USD/天",
     f: r => `<span class="${cls(r.oos_net_bps_day)}">${fmt(r.oos_net_bps_day, 1, true)} bps</span><span class="s">${fmt(r.oos_net_usd_day, 2, true)}</span>` },
   { k: "oos_spread_usd_day", t: "价差", s: "USD/天", f: r => `<span class="${cls(r.oos_spread_usd_day)}">${fmt(r.oos_spread_usd_day, 2, true)}</span>` },
   { k: "oos_fee_usd_day", t: "手续费", s: "USD/天 · 往返",
     f: r => `${fmt(r.oos_fee_usd_day, 2)}<span class="s">${fmt(r.fee_rt_bps, 1)} bps</span>` },
-  { k: "oos_cycles_day", t: "24h 循环", f: r => fmt(r.oos_cycles_day, 1) },
+  { k: "oos_funding_usd_day", t: "资金费", s: "USD/天", f: r => `<span class="${cls(r.oos_funding_usd_day)}">${fmt(r.oos_funding_usd_day, 2, true)}</span>` },
+  { k: "oos_cycles_day", t: "24h 循环", s: "其中止损", f: r => `${fmt(r.oos_cycles_day, 1)}<span class="s">${r.oos_stops ? r.oos_stops + " 笔止损" : "—"}</span>` },
   { k: "oos_gross_bps_per_cycle", t: "每笔毛利", s: "bps · 预期净利阈值",
     f: r => `${fmt(r.oos_gross_bps_per_cycle, 1)}<span class="s">${r.entry_bps == null || Number.isNaN(r.entry_bps) ? "—" : "≥ " + r.entry_bps}</span>` },
   { k: "oos_win", t: "胜率", f: r => r.oos_win == null || Number.isNaN(r.oos_win) ? "—" : Math.round(r.oos_win * 100) + "%" },

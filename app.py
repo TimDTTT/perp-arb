@@ -35,7 +35,7 @@ class App:
     def __init__(self, args):
         self.args = args
         self.config_path = os.path.abspath(args.config)
-        self.cfg = json.load(open(self.config_path, encoding="utf-8"))
+        self.cfg = collector.load_config(self.config_path)
         apply_defaults(self.cfg)
         self.data_dir = os.path.abspath(args.data or ("data_demo" if args.demo else "data"))
         os.makedirs(self.data_dir, exist_ok=True)
@@ -57,6 +57,10 @@ class App:
         else:
             loop = asyncio.get_running_loop()
             syms, self.volumes = await loop.run_in_executor(None, collector.pick_symbols, self.cfg)
+            held = [h for h in Engine.held_symbols(self.data_dir) if h not in syms]
+            if held:                                  # 还有未平仓仓位的币必须留在列表里
+                log.info("保留有未平仓仓位的品种: %s", " ".join(held))
+                syms = syms + held
             self.symbols, ct_val, self.skipped = await loop.run_in_executor(
                 None, collector.resolve_symbols, syms)
         self.engine = Engine(self.cfg, self.symbols, self.data_dir,
@@ -66,9 +70,13 @@ class App:
         if self.args.demo:
             tasks = [DemoFeed(self.symbols, sinks, self.stats).run()]
         else:
-            tasks = collector.feed_tasks(self.symbols, ct_val, sinks, self.stats,
-                                         self.cfg.get("okx_channel", "bbo-tbt"))
+            tasks, conn_of = collector.feed_tasks(self.symbols, ct_val, sinks, self.stats,
+                                                  self.cfg.get("okx_channel", "bbo-tbt"))
+            alive = collector.make_alive(self.stats, conn_of)
+            self.engine.alive = alive                 # 行情是否可信，按连接状态判断
+            self.recorder.alive = alive               # 连接活着时给不变价的币写心跳
         self.tasks = [asyncio.create_task(t) for t in tasks] + [
+            asyncio.create_task(self.engine.run()),
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping())]
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
 
@@ -77,6 +85,8 @@ class App:
             t.cancel()
         if self.recorder:
             self.recorder.flush()
+        if self.engine:
+            self.engine._save_positions()
 
     async def _housekeeping(self):
         while True:
@@ -122,6 +132,7 @@ class App:
             universe_mode=self.cfg.get("universe", {}).get("mode", "list"),
             volumes={s: round(self.volumes[s]) for s in self.symbols if s in self.volumes},
             keep_days=self.cfg.get("keep_days", 30),
+            feed_lag_ms={v: round(x) for v, x in self.engine.lag_excess.items()} if self.engine else {},
             connected=self.stats.connected, msg_rate=self.msg_rate, total=self.stats.total,
             last_error=self.stats.last_error, data_dir=self.data_dir, data_mb=round(size / 1e6, 1),
             data_files=files, disk_free_gb=round(du.free / 1e9, 1),
@@ -132,7 +143,7 @@ class App:
 
     async def api_config_post(self, req):
         try:
-            new = await req.json()
+            new = apply_defaults(await req.json())
             validate_config(new)
         except Exception as e:
             return web.json_response({"ok": False, "error": str(e)}, status=400)
@@ -142,6 +153,8 @@ class App:
         tmp = self.config_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(new, f, ensure_ascii=False, indent=2)
+        if os.path.exists(self.config_path):
+            shutil.copyfile(self.config_path, self.config_path + ".bak")    # 留一份上一次的配置
         os.replace(tmp, self.config_path)
         self.cfg = new
         self.engine.reload(new)
@@ -187,7 +200,10 @@ class App:
 DEFAULTS = {
     "paper": {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": True},
     "backtest": {"stop_loss_bps": 50, "max_basis_bps": 200, "min_hours": 24, "confirm_ms": 1000,
-                 "max_daily_loss_bps": 100, "funding_block_before_min": 5, "funding_block_after_min": 2},
+                 "max_daily_loss_bps": 100, "funding_block_before_min": 5, "funding_block_after_min": 2,
+                 "quote_max_age_ms": 60000, "max_feed_lag_ms": 1500, "min_trade_frac": 0.25,
+                 "max_funding_pay_bps": 10, "stop_cooldown_min": 30, "max_open_positions": 15,
+                 "min_trades_half": 5},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 
@@ -213,7 +229,10 @@ def validate_config(c):
             if not isinstance(x, (int, float)) or not -5 <= x <= 50:
                 raise ValueError(f"{v} {k} 手续费不合理: {x}")
     bt = c["backtest"]
-    need = {"grid_ms": (50, 5000), "latency_ms": (0, 10000), "stale_ms": (200, 60000),
+    need = {"grid_ms": (50, 5000), "latency_ms": (0, 10000),
+            "quote_max_age_ms": (1000, 600000), "max_feed_lag_ms": (100, 60000), "min_trade_frac": (0.01, 1),
+            "max_funding_pay_bps": (0, 10000), "stop_cooldown_min": (0, 1440), "max_open_positions": (1, 500),
+            "min_trades_half": (0, 1000),
             "mean_halflife_min": (1, 1440), "warmup_min": (0, 1440), "max_hold_min": (1, 10080),
             "notional_usd_per_leg": (10, 10_000_000), "leverage": (1, 20),
             "stop_loss_bps": (0, 10000), "max_basis_bps": (10, 100000), "confirm_ms": (0, 60000),
@@ -256,6 +275,9 @@ def auth_middleware(password):
                     ok = False
             if not ok:
                 return web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="perp-arb"'})
+        if req.method == "POST" and req.headers.get("X-Perp-Arb") != "1":
+            # 别的网站的页面发不出带自定义请求头的请求，这样它们就没法借你已登录的浏览器来改参数
+            return web.Response(status=403, text="missing X-Perp-Arb header")
         return await handler(req)
     return mw
 

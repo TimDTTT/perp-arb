@@ -183,7 +183,7 @@ def test_stop_loss_live():
     import asyncio
     import json as _json
     from engine import Engine
-    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")))
     cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=200, confirm_ms=0,
                            funding_block_before_min=0, funding_block_after_min=0)
     cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
@@ -251,10 +251,10 @@ def test_breaker_live():
     import asyncio
     import json as _json
     from engine import Engine
-    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")))
     cfg["backtest"].update(latency_ms=0, stop_loss_bps=50, max_basis_bps=500, confirm_ms=0,
                            max_daily_loss_bps=100, notional_usd_per_leg=2000, leverage=2,
-                           funding_block_before_min=0, funding_block_after_min=0)
+                           funding_block_before_min=0, funding_block_after_min=0, stop_cooldown_min=0)
     cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
 
     async def run(d):
@@ -280,6 +280,206 @@ def test_breaker_live():
     print(f"熔断测试 OK：亏 {sum(losses):.1f} USD（{len(losses)} 笔）后停止开仓")
 
 
+def _live_cfg(**bt):
+    import json as _json
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")))
+    cfg["backtest"].update(latency_ms=0, confirm_ms=0, funding_block_before_min=0, funding_block_after_min=0,
+                           notional_usd_per_leg=2000, leverage=2, max_basis_bps=500)
+    cfg["backtest"].update(bt)
+    cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
+    return cfg
+
+
+def _quote(e, okx_bps, depth=1e4, ts_exch=0):
+    p = 100 * (1 + okx_bps * 1e-4)
+    e.bbo("bitget", "XYZ", 100.0, depth, 100.0, depth, ts_exch)
+    e.bbo("okx", "XYZ", p, depth, p, depth, ts_exch)
+
+
+def test_quiet_and_dead_feed():
+    """盘口 30 秒没变但连接活着 → 行情有效，超时照常平仓；连接死了 → 行情无效。"""
+    import asyncio
+    import engine as eng
+
+    async def run(d):
+        clock = [1_800_000_000_000 + 1_234_567]              # 不要正好落在整点（资金费结算窗口）
+        real, eng.now_ms = eng.now_ms, lambda: clock[0]
+        try:
+            e = eng.Engine(_live_cfg(max_hold_min=1, stop_loss_bps=0), ["XYZ"], d, warmup_override_min=0)
+            st = e.syms["XYZ"]
+            _quote(e, 0); _quote(e, 40); _quote(e, 40)
+            await asyncio.sleep(0.02)
+            assert st.pos is not None
+            clock[0] += 30_000                                   # 30 秒没有任何新盘口
+            assert e._calc(st, clock[0]) is not None             # 连接活着：盘口仍然有效
+            clock[0] += 40_000                                   # 持仓超过 1 分钟，仍然没有新盘口
+            assert e._calc(st, clock[0]) is None                 # 超过 60 秒没更新：不再信任
+            _quote(e, 40)                                        # 来一个新盘口 → 超时平仓
+            await asyncio.sleep(0.02)
+            assert st.pos is None and e.trades[-1]["reason"] == "超时", e.trades
+            e.alive = lambda v, s: v != "bitget"                 # Bitget 连接死了
+            _quote(e, 40)
+            assert e._calc(st, clock[0]) is None and "行情中断" in e.state()["rows"][0]["status"]
+        finally:
+            eng.now_ms = real
+
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(d))
+    print("行情存活测试 OK：不变价不算失效，连接断开才算")
+
+
+def test_lag_depth_cooldown_cap():
+    """行情延迟时不开仓；下单金额不超过盘口一档；止损后冷却；持仓数上限。"""
+    import asyncio
+    import time as _time
+    from engine import Engine
+
+    async def run(d):
+        now = lambda: int(_time.time() * 1000)
+        # 行情延迟：交易所时间戳比基线晚 5 秒
+        e = Engine(_live_cfg(), ["XYZ"], d, warmup_override_min=0)
+        _quote(e, 0, ts_exch=now())
+        _quote(e, 40, ts_exch=now() - 5000); _quote(e, 40, ts_exch=now() - 5000)
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos is None and "延迟" in e.state()["rows"][0]["status"]
+        # 盘口只有 600 USD → 只下 600；只有 100 USD（低于 25%）→ 不开仓
+        e = Engine(_live_cfg(), ["XYZ"], d, warmup_override_min=0)
+        _quote(e, 0); _quote(e, 40, depth=100); _quote(e, 40, depth=100)
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos is None
+        _quote(e, 40, depth=600); _quote(e, 40, depth=600)
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos["size"] == 600
+        _quote(e, 120, depth=600)                                # 止损
+        await asyncio.sleep(0.02)
+        tr = e.trades[-1]
+        assert tr["reason"] == "止损" and tr["notional"] == 600 and abs(tr["fee_usd"] - 600 * 22e-4) < 1e-6
+        _quote(e, 0); _quote(e, 40); _quote(e, 40)               # 冷却中：不再开仓
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos is None and "冷却" in e.state()["rows"][0]["status"]
+        # 持仓数上限
+        e = Engine(_live_cfg(max_open_positions=1), ["XYZ"], d, warmup_override_min=0)
+        e.n_open = 1
+        _quote(e, 0); _quote(e, 40); _quote(e, 40)
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos is None and "上限" in e.state()["rows"][0]["status"]
+
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(d))
+    print("延迟 / 深度 / 冷却 / 持仓上限测试 OK")
+
+
+def test_funding_exit_and_restore():
+    """快要结算的资金费太贵 → 提前平仓；未平仓的仓位重启后还在。"""
+    import asyncio
+    import time as _time
+    from engine import Engine
+
+    async def run(d):
+        e = Engine(_live_cfg(), ["XYZ"], d, warmup_override_min=0)
+        _quote(e, 0); _quote(e, 40); _quote(e, 40)               # 方向 A：空 OKX、多 Bitget
+        await asyncio.sleep(0.02)
+        assert e.syms["XYZ"].pos is not None and Engine.held_symbols(d) == ["XYZ"]
+        e2 = Engine(_live_cfg(), ["XYZ"], d, warmup_override_min=0)     # 模拟重启
+        assert e2.syms["XYZ"].pos["dir"] == "A" and e2.n_open == 1
+        soon = int(_time.time() * 1000) + 30_000
+        e2.funding("bitget", "XYZ", 0.0003, 8, soon)             # 多头要付 3 bps：不值得平
+        _quote(e2, 40)
+        await asyncio.sleep(0.02)
+        assert e2.syms["XYZ"].pos is not None
+        e2.funding("bitget", "XYZ", 0.0142, 8, soon)             # 多头要付 142 bps：平仓躲开
+        _quote(e2, 40)
+        await asyncio.sleep(0.02)
+        assert e2.syms["XYZ"].pos is None and e2.trades[-1]["reason"] == "避开资金费"
+        assert e2.trades[-1]["funding_usd"] == 0 and Engine.held_symbols(d) == []
+
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(d))
+    print("资金费规避 / 持仓恢复测试 OK")
+
+
+def test_backtest_funding_and_depth():
+    """回测：资金费计入盈亏、太贵时提前平仓；下单金额按盘口深度缩小。"""
+    n = 3 * 3600 * 5
+    t0 = 1_700_000_000_000
+    t = t0 + np.arange(n) * 200
+    bg = np.full(n, 100.0)
+    k = np.arange(n)
+    okx = bg * (1 + np.where(k >= 3600 * 5, 40.0, 0.0) * 1e-4)   # 预热 1 小时后 OKX 贵 40 bps，一直不回归
+    settle = t0 + 5400_000                                       # 开仓 30 分钟后结算
+    with tempfile.TemporaryDirectory() as d:
+        write_bbo(os.path.join(d, "bbo_x.csv"), t, okx, bg)
+        g = analyze.build_grid(analyze.load_bbo(d), 200, 2000)
+
+    def run(rate_bg_bps, **kw):
+        ev = (np.array([settle]), np.array([0.0]), np.array([rate_bg_bps]))
+        return analyze.run_symbol(g, 8, dict(P, fee_rt_bps=22, confirm_ms=0, stop_loss_bps=0,
+                                             funding_block_before_min=0, funding_block_after_min=0,
+                                             fund_events=ev, **kw)).iloc[0]
+
+    cheap = run(3.0)                                             # 多 Bitget 付 3 bps：持有并记账
+    assert cheap["reason"] != "避开资金费" and abs(cheap["funding_bps"] + 3.0) < 1e-9, cheap
+    dear = run(142.0)                                            # 付 142 bps：结算前 1 分钟平仓
+    assert dear["reason"] == "避开资金费" and dear["funding_bps"] == 0, dear
+    assert abs(dear["hold_s"] - (1800 - 60)) < 2, dear["hold_s"]
+    s = analyze.summarize(pd.DataFrame([cheap]), 1, 22, P)
+    assert abs(s["funding_usd_day"] + 3.0 * 1000 / 1e4) < 1e-9
+
+    with tempfile.TemporaryDirectory() as d:                     # 盘口只有 300 USD（名义 1000）
+        rows = []
+        for v, m in (("okx", okx), ("bitget", bg)):
+            rows.append(pd.DataFrame(dict(ts_local_ms=t, venue=v, symbol="TEST", bid=m, bid_sz_usd=300,
+                                          ask=m, ask_sz_usd=300, ts_exch_ms=t)))
+        pd.concat(rows).sort_values("ts_local_ms").to_csv(os.path.join(d, "bbo_x.csv"), index=False)
+        g2 = analyze.build_grid(analyze.load_bbo(d), 200, 2000)
+    tr = analyze.run_symbol(g2, 8, dict(P, fee_rt_bps=22, confirm_ms=0))
+    assert (tr["size_usd"] == 300).all() and len(tr) >= 1
+    print("回测资金费 / 深度测试 OK")
+
+
+def test_heartbeat_and_watchdog():
+    """心跳：连接活着时不变价的币每 5 秒补写一行；连接断了不写。看门狗：长时间没数据会重连。"""
+    import asyncio
+    import collector
+    with tempfile.TemporaryDirectory() as d:
+        up = {"okx": True}
+        import time as _time
+        r = collector.Recorder(d, alive=lambda v, s: up[v], heartbeat_ms=50)
+        r.bbo("okx", "SOL", 10.0, 100, 10.01, 100, 0)
+        r.drain()
+        _time.sleep(0.07)
+        r.last_hb_scan = 0; r.drain()                            # 没有新盘口，但连接活着 → 写心跳
+        up["okx"] = False
+        _time.sleep(0.07)
+        r.last_hb_scan = 0; r.drain()                            # 连接断了 → 不写
+        r.flush()
+        assert len(pd.read_csv(r.f.name)) == 2
+
+    class FakeWS:
+        def __init__(self): self.sent = []
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def send(self, m): self.sent.append(m)
+        async def recv(self):
+            await asyncio.sleep(3600)
+
+    async def run():
+        stats, real = collector.Stats(), collector.websockets.connect
+        collector.websockets.connect = lambda *a, **k: FakeWS()
+        try:
+            task = asyncio.create_task(collector.ws_loop("x#1", "ws://x", [], lambda m: 0, stats,
+                                                         ping_every=0.05, silence_s=0.2, no_data_s=0.2))
+            await asyncio.sleep(0.6)
+            task.cancel()
+        finally:
+            collector.websockets.connect = real
+        return stats
+
+    stats = asyncio.run(run())
+    assert stats.connected["x#1"] is False and "没有" in stats.last_error["x#1"], stats.last_error
+    print("心跳 / 连接看门狗测试 OK")
+
+
 def test_funding_window():
     """资金费结算前 5 分钟到结算后 2 分钟不开仓（回测和实时引擎）。"""
     import asyncio
@@ -295,7 +495,7 @@ def test_funding_window():
     assert hourly.tolist() == [True, False]          # 没有数据时按整点结算处理
 
     # 实时：告诉引擎 1 分钟后结算 → 有信号也不开仓
-    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")))
+    cfg = _json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")))
     cfg["backtest"].update(latency_ms=0, confirm_ms=0, funding_block_before_min=5, funding_block_after_min=2)
     cfg["paper"] = {"fee_scenario": "双吃单", "default_entry_bps": 8, "use_backtest_thresholds": False}
 
@@ -319,6 +519,45 @@ def test_funding_window():
     print("资金费结算窗口测试 OK：结算前后不开仓，其他时间正常")
 
 
+def test_funding_credit_and_reset():
+    """持仓跨过结算后，交易所已把"下次结算时间"刷新，资金费仍要记上；清空记录会取消排队中的开仓。"""
+    import asyncio
+    import engine as eng
+
+    async def run(d):
+        clock = [1_800_000_000_000 + 1_234_567]
+        real, eng.now_ms = eng.now_ms, lambda: clock[0]
+        try:
+            e = eng.Engine(_live_cfg(), ["XYZ"], d, warmup_override_min=0)
+            settle = clock[0] + 600_000
+            e.funding("okx", "XYZ", 0.0001, 8, settle)
+            e.funding("bitget", "XYZ", 0.0003, 8, settle)
+            _quote(e, 0); _quote(e, 40); _quote(e, 40)           # 方向 A：空 OKX（收）、多 Bitget（付）
+            await asyncio.sleep(0.02)
+            assert e.syms["XYZ"].pos is not None
+            clock[0] = settle + 400_000                          # 结算已过，交易所返回的是下一期
+            e.funding("okx", "XYZ", 0.0009, 8, settle + 8 * 3_600_000)
+            e.funding("bitget", "XYZ", -0.0009, 8, settle + 8 * 3_600_000)
+            _quote(e, 40)
+            await asyncio.sleep(0.02)
+            assert abs(e.syms["XYZ"].pos["funding_usd"] - (0.0001 - 0.0003) * 2000) < 1e-9, e.syms["XYZ"].pos
+            _quote(e, 40)                                        # 同一次结算不重复记
+            assert abs(e.syms["XYZ"].pos["funding_usd"] + 0.4) < 1e-9
+
+            e2 = eng.Engine(_live_cfg(latency_ms=200), ["XYZ"], d + "/b", warmup_override_min=0)
+            _quote(e2, 0); _quote(e2, 40); _quote(e2, 40)
+            assert e2.syms["XYZ"].pending
+            e2.reset_trades()
+            await asyncio.sleep(0.3)
+            assert e2.syms["XYZ"].pos is None and not e2.syms["XYZ"].pending and e2.n_open == 0
+        finally:
+            eng.now_ms = real
+
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(d))
+    print("资金费记账 / 清空记录测试 OK")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -332,4 +571,10 @@ if __name__ == "__main__":
     test_flicker_filter()
     test_breaker_live()
     test_funding_window()
+    test_quiet_and_dead_feed()
+    test_lag_depth_cooldown_cap()
+    test_funding_exit_and_restore()
+    test_backtest_funding_and_depth()
+    test_funding_credit_and_reset()
+    test_heartbeat_and_watchdog()
     print("全部通过")

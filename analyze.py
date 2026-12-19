@@ -28,7 +28,9 @@ import shutil
 import numpy as np
 import pandas as pd
 
-RULE_VERSION = 2   # 入场规则版本：2 = 按预期净利（扣平仓成本和手续费）入场
+from collector import load_config
+
+RULE_VERSION = 3   # 规则版本：2 = 按预期净利入场；3 = 加上资金费、按盘口深度下单、止损冷却
 
 
 def bbo_files(data_dir):
@@ -116,15 +118,27 @@ def settle_blocked(t_ms, settles, before_ms, after_ms):
     return nxt <= t_ms + before_ms
 
 
-def load_settlements(data_dir):
-    """从 funding.csv 取每个币两个交易所的资金费结算时间。"""
+def load_funding(data_dir):
+    """
+    从 funding.csv 整理每个币的资金费结算事件。
+    返回 {品种: (结算时间数组, OKX 费率 bps, Bitget 费率 bps)}；某个交易所在那个时间不结算时费率为 0。
+    费率取结算前最后一次记录到的预测值。
+    """
     p = os.path.join(data_dir, "funding.csv")
     if not os.path.exists(p):
         return {}
     f = pd.read_csv(p, on_bad_lines="skip")
-    f["next_funding_ms"] = pd.to_numeric(f["next_funding_ms"], errors="coerce")
-    f = f[f["next_funding_ms"] > 0]
-    return {s: np.unique(g["next_funding_ms"].to_numpy(np.int64)) for s, g in f.groupby("symbol")}
+    for c in ("ts_local_ms", "funding_rate", "next_funding_ms"):
+        f[c] = pd.to_numeric(f[c], errors="coerce")
+    f = f.dropna(subset=["ts_local_ms", "funding_rate", "next_funding_ms"])
+    f = f[(f["next_funding_ms"] > 0) & (f["ts_local_ms"] <= f["next_funding_ms"])]
+    f = f.sort_values("ts_local_ms").groupby(["symbol", "venue", "next_funding_ms"], observed=True).last()
+    out = {}
+    for sym, g in f.reset_index().groupby("symbol", observed=True):
+        piv = g.pivot_table(index="next_funding_ms", columns="venue", values="funding_rate", aggfunc="last")
+        piv = piv.reindex(columns=["okx", "bitget"]).fillna(0.0).sort_index()
+        out[sym] = (piv.index.to_numpy(np.int64), piv["okx"].to_numpy() * 1e4, piv["bitget"].to_numpy() * 1e4)
+    return out
 
 
 def confirmed(cond, K):
@@ -138,7 +152,7 @@ def confirmed(cond, K):
 
 
 def simulate_segment(g, entry_bps, p):
-    """返回该段的交易列表 [(t_entry, direction, gross_bps, hold_s, depth_usd)]"""
+    """返回该段的交易列表 [(开仓时间, 方向, 毛利 bps, 持仓秒, 盘口深度, 下单金额, 资金费 bps, 平仓原因)]"""
     n = len(g)
     if n < 10:
         return []
@@ -163,11 +177,18 @@ def simulate_segment(g, entry_bps, p):
     exit_cost = ((oa - ob) + (ba - bb)) / 2 / ref * 1e4    # 按当前盘口，平仓时要付的两边半个买卖价差之和
     sane = np.abs(basis) <= p.get("max_basis_bps", 200)   # 两边价格差太多（可能不是同一个币）不开仓
     K = max(0, int(round(p.get("confirm_ms", 1000) / p["grid_ms"])))
-    sane &= ~settle_blocked(t_ms, p.get("settles"), p.get("funding_block_before_min", 5) * 60_000,
+    ev_t, ev_o, ev_b = p.get("fund_events") or (np.array([], dtype=np.int64), np.array([]), np.array([]))
+    sane &= ~settle_blocked(t_ms, ev_t, p.get("funding_block_before_min", 5) * 60_000,
                             p.get("funding_block_after_min", 2) * 60_000)   # 资金费结算前后不开仓
+    notional = p["notional_usd_per_leg"]
+    min_trade = p.get("min_trade_frac", 0.25) * notional
+    depthA = np.minimum(okx_bid_sz, bg_ask_sz)             # 开仓两腿在盘口一档能成交的金额
+    depthB = np.minimum(bg_bid_sz, okx_ask_sz)
+    max_pay = p.get("max_funding_pay_bps", 10)
+    cooldown = p.get("stop_cooldown_min", 30) * 60_000
     idx = np.arange(n)
-    okA = confirmed((s_ob - mu - exit_cost - fee >= entry_bps) & sane, K)
-    okB = confirmed((s_bo + mu - exit_cost - fee >= entry_bps) & sane, K)
+    okA = confirmed((s_ob - mu - exit_cost - fee >= entry_bps) & sane & (depthA >= min_trade), K)
+    okB = confirmed((s_bo + mu - exit_cost - fee >= entry_bps) & sane & (depthB >= min_trade), K)
     candA = idx[okA & (idx >= warm) & (idx < n - 1 - L)]
     candB = idx[okB & (idx >= warm) & (idx < n - 1 - L)]
     exitA = idx[basis <= mu]
@@ -184,6 +205,11 @@ def simulate_segment(g, entry_bps, p):
         else:
             i, d, ex = b, "B", exitB
         e = i + L                                     # 实际开仓位置
+        depth = depthA[e] if d == "A" else depthB[e]
+        size = min(notional, depth)                   # 下单金额不超过盘口一档的量
+        if size < min_trade:
+            pos = e + 1
+            continue
         trig = first_ge(ex, e + 1)
         cut = int(np.searchsorted(t_ms, t_ms[e] + max_hold))
         stop_i = None
@@ -192,16 +218,22 @@ def simulate_segment(g, entry_bps, p):
             close_arr, open_v = (s_bo, s_ob[e]) if d == "A" else (s_ob, s_bo[e])
             k = np.flatnonzero(close_arr[e + 1:end + 1] <= -stop - open_v)
             stop_i = e + 1 + int(k[0]) if k.size else None
-        j_trig = min(x for x in (trig, cut, stop_i, n - 1) if x is not None)
+        pay = (ev_b - ev_o) if d == "A" else (ev_o - ev_b)   # 每次结算这笔仓位净付的 bps（A：空 OKX 多 Bitget）
+        fund_i = None                                 # 即将结算的资金费太贵 → 结算前 1 分钟平仓
+        k0 = int(np.searchsorted(ev_t, t_ms[e], side="right"))
+        k1 = int(np.searchsorted(ev_t, t_ms[min(cut, n - 1)], side="right"))
+        for k in range(k0, k1):
+            if pay[k] > max_pay:
+                fund_i = max(e + 1, int(np.searchsorted(t_ms, ev_t[k] - 60_000)))
+                break
+        cands = [(stop_i, "止损"), (fund_i, "避开资金费"), (trig, "回归均值"), (cut, "超时"), (n - 1, "数据结束")]
+        j_trig, reason = min(((x, r) for x, r in cands if x is not None), key=lambda z: z[0])
         j = min(j_trig + L, n - 1)                    # 实际平仓位置
-        if d == "A":
-            gross = s_ob[e] + s_bo[j]
-            depth = min(okx_bid_sz[e], bg_ask_sz[e])
-        else:
-            gross = s_bo[e] + s_ob[j]
-            depth = min(bg_bid_sz[e], okx_ask_sz[e])
-        trades.append((t_ms[e], d, gross, (t_ms[j] - t_ms[e]) / 1000, depth))
-        pos = j + 1
+        gross = s_ob[e] + s_bo[j] if d == "A" else s_bo[e] + s_ob[j]
+        k2 = int(np.searchsorted(ev_t, t_ms[j], side="right"))
+        funding_bps = -float(pay[k0:k2].sum())        # 持仓期间跨过的结算
+        trades.append((t_ms[e], d, gross, (t_ms[j] - t_ms[e]) / 1000, depth, size, funding_bps, reason))
+        pos = int(np.searchsorted(t_ms, t_ms[j] + cooldown)) if reason == "止损" else j + 1
     return trades
 
 
@@ -209,7 +241,8 @@ def run_symbol(g, entry_bps, p):
     out = []
     for s, e in segments(g.index):
         out += simulate_segment(g.iloc[s:e], entry_bps, p)
-    return pd.DataFrame(out, columns=["t_ms", "dir", "gross_bps", "hold_s", "depth_usd"])
+    return pd.DataFrame(out, columns=["t_ms", "dir", "gross_bps", "hold_s", "depth_usd", "size_usd",
+                                      "funding_bps", "reason"])
 
 
 def summarize(tr, days, fee_rt_bps, p):
@@ -217,13 +250,15 @@ def summarize(tr, days, fee_rt_bps, p):
     if tr.empty or days <= 0:
         return dict(trades=0, cycles_day=0.0, gross_bps=np.nan, win=np.nan,
                     net_bps_day=0.0, apr_pct=0.0, hold_min=np.nan, depth_med=np.nan,
-                    spread_usd_day=0.0, fee_usd_day=0.0, net_usd_day=0.0)
-    net = tr["gross_bps"] - fee_rt_bps
-    pnl_usd = (net * p["notional_usd_per_leg"] / 1e4).sum()
+                    spread_usd_day=0.0, fee_usd_day=0.0, net_usd_day=0.0, funding_usd_day=0.0, stops=0)
+    net = tr["gross_bps"] - fee_rt_bps + tr["funding_bps"]
+    pnl_usd = (net * tr["size_usd"] / 1e4).sum()
     return dict(
         trades=len(tr),
-        spread_usd_day=(tr["gross_bps"] * p["notional_usd_per_leg"] / 1e4).sum() / days,
-        fee_usd_day=len(tr) * fee_rt_bps * p["notional_usd_per_leg"] / 1e4 / days,
+        stops=int((tr["reason"] == "止损").sum()),
+        spread_usd_day=(tr["gross_bps"] * tr["size_usd"] / 1e4).sum() / days,
+        fee_usd_day=(fee_rt_bps * tr["size_usd"] / 1e4).sum() / days,
+        funding_usd_day=(tr["funding_bps"] * tr["size_usd"] / 1e4).sum() / days,
         net_usd_day=pnl_usd / days,
         cycles_day=len(tr) / days,
         gross_bps=tr["gross_bps"].mean(),
@@ -263,12 +298,12 @@ def main():
     ap.add_argument("--html", default="report.html")
     args = ap.parse_args()
 
-    cfg = json.load(open(args.config))
+    cfg = load_config(args.config)
     p = cfg["backtest"]
     scen = fee_scenarios(cfg["fees_bps"])
     syms = [s.upper() for s in args.symbols] if args.symbols else None
 
-    settlements = load_settlements(args.data)
+    funding = load_funding(args.data)
     tmp = os.path.join(args.data, "_split")
     sym_list = split_by_symbol(args.data, syms, tmp)
     rows, sparks = [], {}
@@ -276,7 +311,7 @@ def main():
     for n_sym, sym in enumerate(sym_list, 1):
         d = pd.read_csv(os.path.join(tmp, f"{sym}.csv"), dtype={"venue": "category", "symbol": "category"})
         print(f"回测 {n_sym}/{len(sym_list)} {sym}", flush=True)
-        g = build_grid(d, p["grid_ms"], p["stale_ms"])
+        g = build_grid(d, p["grid_ms"], p.get("grid_ffill_ms", 10_000))
         if g is None or len(g) < 1000:
             print(f"{sym}: 数据不足，跳过")
             continue
@@ -285,7 +320,7 @@ def main():
         valid_s = sum((t_ms[e - 1] - t_ms[s]) / 1000 for s, e in segments(g.index))
         days_half = valid_s / 86400 / 2
 
-        sweeps = {name: {E: run_symbol(g, E, dict(p, fee_rt_bps=fee, settles=settlements.get(sym)))
+        sweeps = {name: {E: run_symbol(g, E, dict(p, fee_rt_bps=fee, fund_events=funding.get(sym)))
                          for E in p["entry_bps_grid"]}
                   for name, fee in scen.items()}
         basis = ((g["okx_bid"] + g["okx_ask"]) - (g["bitget_bid"] + g["bitget_ask"])) / \
@@ -308,6 +343,9 @@ def main():
                 tr = tr.iloc[0:0]
             s_oos = summarize(tr[tr["t_ms"] >= mid_t], days_half, fee, p)
             verdict = "做" if best_is["apr_pct"] > 0 and s_oos["apr_pct"] > 0 else "不做"
+            min_tr = p.get("min_trades_half", 5)
+            if verdict == "做" and (best_is["trades"] < min_tr or s_oos["trades"] < min_tr):
+                verdict = "交易太少"                   # 赚钱但笔数太少，可能只是运气
             if valid_s / 3600 < p.get("min_hours", 24):
                 verdict = "数据不足"
             rows.append(dict(
@@ -323,6 +361,8 @@ def main():
                 oos_depth_med_usd=round(s_oos["depth_med"]) if s_oos["trades"] else np.nan,
                 oos_spread_usd_day=round(s_oos["spread_usd_day"], 2),
                 oos_fee_usd_day=round(s_oos["fee_usd_day"], 2),
+                oos_funding_usd_day=round(s_oos["funding_usd_day"], 2),
+                oos_trades=s_oos["trades"], oos_stops=s_oos["stops"],
                 oos_net_usd_day=round(s_oos["net_usd_day"], 2),
                 oos_net_bps_day=round(s_oos["net_bps_day"], 2),
             ))

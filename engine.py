@@ -7,12 +7,15 @@
   方向 A：(OKX bid − Bitget ask) − mu − 平仓成本 − 手续费 ≥ 阈值 → 卖 OKX、买 Bitget
   方向 B：(Bitget bid − OKX ask) + mu − 平仓成本 − 手续费 ≥ 阈值 → 卖 Bitget、买 OKX
   信号要连续保持 confirm_ms 才开仓；单币 24h 亏损超过上限时熔断，暂停开仓
-  平仓：basis 回到 mu，或持仓超过 max_hold
-  成交：信号出现后等 latency_ms，按当时的对手价成交
+  平仓：basis 回到 mu；止损；超时；或者即将结算的资金费对这笔仓位太贵
+  成交：信号出现后等 latency_ms，按当时的对手价成交；下单金额不超过盘口一档的量
 资金费：持仓跨过结算时间时按当时的费率记账（估算）。
+行情是否可信：看连接是否活着（alive）和行情延迟，而不是看这个币多久没变价。
+未平仓的仓位保存在 positions.json，重启后恢复。
 """
 import asyncio
 import csv
+import json
 import logging
 import math
 import os
@@ -49,6 +52,8 @@ class Sym:
         self.cur = None          # 最近一次计算结果
         self.sig = None          # (方向, 信号开始时间)：用于确认信号持续
         self.closed = deque()    # (平仓时间, 净收益 USD)，用于 24h 熔断
+        self.cool_until = 0      # 止损后的冷却截止时间
+        self.timer = None        # 已排队、还没执行的开/平仓
 
 
 class Engine:
@@ -56,9 +61,14 @@ class Engine:
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
         self.trades_path = os.path.join(data_dir, "paper_trades.csv")
+        self.pos_path = os.path.join(data_dir, "positions.json")
+        self.alive = lambda venue, sym: True     # 由 app 换成基于连接状态的判断
+        self.lag_base, self.lag_t, self.lag_excess = {}, {}, {}
+        self.n_open = 0
         self.syms = {s: Sym(s) for s in symbols}
         self.funding_rates = {}  # (venue, sym) -> (rate, next_ms, interval_h, t_updated)
         self.settles = {}        # sym -> 最近见过的资金费结算时间（两个交易所合并）
+        self.fund_hist = {}      # (venue, sym) -> {结算时间: 结算前最后一次看到的费率}
         self.thresholds = {}     # sym -> 入场阈值 或 None（回测判定不做）
         self.threshold_src = "默认"
         self.started_ms = now_ms()
@@ -69,6 +79,7 @@ class Engine:
             if tr["symbol"] in self.syms and tr["t_close"] >= cutoff:
                 self.syms[tr["symbol"]].closed.append((tr["t_close"], tr["net_usd"]))
         self.reload(cfg)
+        self._restore_positions()
 
     # ------------------------------------------------------------ 参数
     def reload(self, cfg):
@@ -83,10 +94,15 @@ class Engine:
         self.confirm_ms = float(bt.get("confirm_ms", 1000))
         self.max_basis_bps = float(bt.get("max_basis_bps", 200))
         self.latency_s = bt["latency_ms"] / 1000
-        self.stale_ms = bt["stale_ms"]
+        self.quote_max_age_ms = float(bt.get("quote_max_age_ms", 60_000))
+        self.max_feed_lag_ms = float(bt.get("max_feed_lag_ms", 1500))
+        self.max_funding_pay_bps = float(bt.get("max_funding_pay_bps", 10))
+        self.stop_cooldown_ms = float(bt.get("stop_cooldown_min", 30)) * 60_000
+        self.max_open = int(bt.get("max_open_positions", 15))
         self.notional = bt["notional_usd_per_leg"]
         self.leverage = bt["leverage"]
         self.capital = 2 * self.notional / self.leverage
+        self.min_trade_usd = float(bt.get("min_trade_frac", 0.25)) * self.notional
         self.max_daily_loss_usd = float(bt.get("max_daily_loss_bps", 100)) * self.capital / 1e4   # 保证金的比例 → USD
         self.fund_before_ms = float(bt.get("funding_block_before_min", 5)) * 60_000
         self.fund_after_ms = float(bt.get("funding_block_after_min", 2)) * 60_000
@@ -108,11 +124,11 @@ class Engine:
         try:
             rep = pd.read_csv(path)
             rep = rep[rep["fee_scenario"] == self.fee_scenario]
-            if "rule_version" not in rep.columns or (rep["rule_version"] < 2).any():
+            if "rule_version" not in rep.columns or (rep["rule_version"] < 3).any():
                 log.warning("回测报告是旧版入场规则生成的，不采用，请重新运行回测")
                 return
             for r in rep.itertuples():
-                if r.verdict not in ("做", "不做"):        # 数据不足：不采用，继续用默认阈值
+                if r.verdict not in ("做", "不做"):        # 数据不足 / 交易太少：不采用，继续用默认阈值
                     continue
                 ok = r.verdict == "做" and not (isinstance(r.entry_bps, float) and math.isnan(r.entry_bps))
                 self.thresholds[r.symbol] = float(r.entry_bps) if ok else None
@@ -129,10 +145,18 @@ class Engine:
     def funding(self, venue, sym, rate, interval_h, next_ms):
         try:
             nxt = int(float(next_ms or 0))
-            self.funding_rates[(venue, sym)] = (float(rate), nxt, interval_h, now_ms())
+            rate = float(rate)
+            self.funding_rates[(venue, sym)] = (rate, nxt, interval_h, now_ms())
         except (TypeError, ValueError):
             return
         if nxt > 0:
+            # 交易所在结算后会把"下次结算时间"往后挪，所以每个结算时间的费率要单独记下来，
+            # 否则结算一过就查不到这次该记多少资金费了
+            h = self.fund_hist.setdefault((venue, sym), {})
+            if now_ms() <= nxt or nxt not in h:
+                h[nxt] = rate
+            for x in [x for x in h if x < now_ms() - 86_400_000]:
+                del h[x]
             s = self.settles.setdefault(sym, set())
             s.add(nxt)
             cutoff = now_ms() - 86_400_000
@@ -152,7 +176,15 @@ class Engine:
         if st is None:
             return
         t = now_ms()
-        q = (bid, ask, bid_sz, ask_sz, t)
+        lagging = False
+        if ts_exch:                      # 行情延迟 = 本地收到时间 − 交易所时间，减去历史最小值（抵消时钟差）
+            lag = t - ts_exch
+            base = self.lag_base.get(venue)
+            base = lag if base is None else min(lag, base + (t - self.lag_t[venue]) * 0.001)
+            self.lag_base[venue], self.lag_t[venue] = base, t
+            self.lag_excess[venue] = lag - base
+            lagging = lag - base > self.max_feed_lag_ms
+        q = (bid, ask, bid_sz, ask_sz, t, lagging)
         if venue == "okx":
             st.okx = q
         else:
@@ -163,14 +195,20 @@ class Engine:
     def _calc(self, st, t):
         if not st.okx or not st.bg:
             return None
-        if t - st.okx[4] > self.stale_ms or t - st.bg[4] > self.stale_ms:
+        # 盘口只在变化时推送，所以"很久没更新"不等于失效：只要连接活着，最后一个盘口就是当前盘口。
+        if t - st.okx[4] > self.quote_max_age_ms or t - st.bg[4] > self.quote_max_age_ms:
+            return None
+        if not self.alive("okx", st.name) or not self.alive("bitget", st.name):
             return None
         ob, oa = st.okx[0], st.okx[1]
         bb, ba = st.bg[0], st.bg[1]
         ref = (ob + oa + bb + ba) / 4
         return dict(s_ob=(ob - ba) / ref * 1e4, s_bo=(bb - oa) / ref * 1e4,
                     basis=((ob + oa) - (bb + ba)) / 2 / ref * 1e4,
-                    exit_cost=((oa - ob) + (ba - bb)) / 2 / ref * 1e4)
+                    exit_cost=((oa - ob) + (ba - bb)) / 2 / ref * 1e4,
+                    depthA=min(st.okx[2], st.bg[3]),       # A：卖 OKX 买一、买 Bitget 卖一
+                    depthB=min(st.bg[2], st.okx[3]),       # B：卖 Bitget 买一、买 OKX 卖一
+                    lagging=st.okx[5] or st.bg[5])
 
     def _tick(self, st, t):
         c = self._calc(st, t)
@@ -195,14 +233,14 @@ class Engine:
             self._credit_funding(st, t)
         if st.pending:
             return
-        warm = t - st.first_t >= self.warmup_ms
         if st.pos is None:
             E, _ = self.entry_for(st.name)
-            if not warm or E is None or abs(c["basis"]) > self.max_basis_bps or self._tripped(st, t) \
-                    or self._near_settlement(st.name, t):
+            if self._entry_block(st, c, t, E) is not None:
                 st.sig = None
                 return
             d = "A" if c["edgeA"] >= E else "B" if c["edgeB"] >= E else None
+            if d is not None and c["depthA" if d == "A" else "depthB"] < self.min_trade_usd:
+                d = None                                     # 盘口一档的量太少，成交不了多少
             if d is None:
                 st.sig = None
             elif st.sig is None or st.sig[0] != d:
@@ -216,6 +254,8 @@ class Engine:
             gross_now = st.pos["s_open"] + (c["s_bo"] if d == "A" else c["s_ob"])
             if self.stop_loss_bps > 0 and gross_now <= -self.stop_loss_bps:
                 self._schedule(st, "close", "止损")
+            elif self._upcoming_funding_pay_bps(st, t) > self.max_funding_pay_bps:
+                self._schedule(st, "close", "避开资金费")
             elif (d == "A" and c["basis"] <= mu) or (d == "B" and c["basis"] >= mu):
                 self._schedule(st, "close", "回归均值")
             elif held >= self.max_hold_ms:
@@ -224,21 +264,23 @@ class Engine:
     def _schedule(self, st, what, arg):
         st.pending = True
         loop = asyncio.get_running_loop()
-        if what == "open":
-            loop.call_later(self.latency_s, self._open, st, arg)
-        else:
-            loop.call_later(self.latency_s, self._close, st, arg)
+        st.timer = loop.call_later(self.latency_s, self._open if what == "open" else self._close, st, arg)
 
     def _open(self, st, d):
         st.pending = False
         t = now_ms()
         c = self._calc(st, t)
-        if c is None or st.pos is not None:
+        if c is None or st.pos is not None or self.n_open >= self.max_open:
+            return
+        size = min(self.notional, c["depthA" if d == "A" else "depthB"])   # 不超过盘口一档的量
+        if size < self.min_trade_usd:
             return
         E, _ = self.entry_for(st.name)
         st.pos = dict(dir=d, t_open=t, s_open=c["s_ob"] if d == "A" else c["s_bo"],
-                      entry=E, funding_usd=0.0, credited=set())
-        log.info("模拟开仓 %s %s @ %.2f bps", st.name, d, st.pos["s_open"])
+                      entry=E, funding_usd=0.0, credited=set(), size=round(size, 2))
+        self.n_open += 1
+        self._save_positions()
+        log.info("模拟开仓 %s %s @ %.2f bps，金额 %.0f USD", st.name, d, st.pos["s_open"], size)
 
     def _close(self, st, reason):
         st.pending = False
@@ -249,16 +291,21 @@ class Engine:
         p = st.pos
         s_close = c["s_bo"] if p["dir"] == "A" else c["s_ob"]
         gross = p["s_open"] + s_close
-        spread_usd = gross * self.notional / 1e4
-        fee_usd = self.fee_rt * self.notional / 1e4
+        size = p.get("size", self.notional)
+        spread_usd = gross * size / 1e4
+        fee_usd = self.fee_rt * size / 1e4
         tr = dict(symbol=st.name, dir=p["dir"], t_open=p["t_open"], t_close=t, entry_bps=p["entry"],
                   gross_bps=round(gross, 3), fee_bps=self.fee_rt, spread_usd=round(spread_usd, 4),
                   fee_usd=round(fee_usd, 4), funding_usd=round(p["funding_usd"], 4),
                   net_usd=round(spread_usd - fee_usd + p["funding_usd"], 4),
-                  notional=self.notional, reason=reason)
+                  notional=size, reason=reason)
         st.pos = None
+        self.n_open = max(0, self.n_open - 1)
+        if reason == "止损":
+            st.cool_until = t + self.stop_cooldown_ms
         st.closed.append((t, tr["net_usd"]))
         self.trades.append(tr)
+        self._save_positions()
         new = not os.path.exists(self.trades_path)
         with open(self.trades_path, "a", newline="") as f:
             w = csv.DictWriter(f, fieldnames=TRADE_FIELDS)
@@ -279,14 +326,99 @@ class Engine:
     def _credit_funding(self, st, t):
         p = st.pos
         for venue in ("okx", "bitget"):
+            short = (venue == "okx") == (p["dir"] == "A")          # A: 空 OKX 多 Bitget
+            for nxt, rate in self.fund_hist.get((venue, st.name), {}).items():
+                if p["t_open"] < nxt <= t and (venue, nxt) not in p["credited"]:
+                    p["funding_usd"] += (1 if short else -1) * rate * p.get("size", self.notional)
+                    p["credited"].add((venue, nxt))
+
+    def _upcoming_funding_pay_bps(self, st, t, within_ms=60_000):
+        """接下来 within_ms 内结算的资金费，这笔仓位净付多少 bps（正数 = 要付钱）。"""
+        p, pay = st.pos, 0.0
+        for venue in ("okx", "bitget"):
             f = self.funding_rates.get((venue, st.name))
-            if not f or not f[1]:
+            if f and t < f[1] <= t + within_ms and (venue, f[1]) not in p["credited"]:
+                short = (venue == "okx") == (p["dir"] == "A")
+                pay += (-1 if short else 1) * f[0] * 1e4
+        return pay
+
+    def _entry_block(self, st, c, t, E):
+        """现在不能开新仓的原因（给网页显示）；可以开仓时返回 None。"""
+        if E is None:
+            return "不做（回测）"
+        if t - (st.first_t or t) < self.warmup_ms:
+            return f"预热 {int((t - st.first_t) / 60000)}/{int(self.warmup_ms / 60000)} 分钟"
+        if self._tripped(st, t):
+            return f"熔断：24h 亏 {self._loss_24h(st, t):.1f} USD，暂停开仓"
+        if t < st.cool_until:
+            return f"止损后冷却，还剩 {int((st.cool_until - t) / 60000) + 1} 分钟"
+        if self._near_settlement(st.name, t):
+            return "资金费结算前后，暂停开仓"
+        if abs(c["basis"]) > self.max_basis_bps:
+            return f"价格异常 {c['basis']:+.0f} bps，暂停开仓"
+        if c["lagging"]:
+            return "行情延迟，暂停开仓"
+        if self.n_open >= self.max_open:
+            return f"持仓数已到上限 {self.max_open}"
+        return None
+
+    # ------------------------------------------------------------ 持仓保存 / 恢复
+    def _save_positions(self):
+        out = {}
+        for name, st in self.syms.items():
+            if st.pos:
+                p = dict(st.pos)
+                p["credited"] = [list(x) for x in p["credited"]]
+                out[name] = {"pos": p, "mu": st.mu}
+        tmp = self.pos_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f)
+        os.replace(tmp, self.pos_path)
+
+    @staticmethod
+    def held_symbols(data_dir):
+        """上次退出时还没平仓的品种（重启选币时要保留它们）。"""
+        try:
+            with open(os.path.join(data_dir, "positions.json"), encoding="utf-8") as f:
+                return list(json.load(f).keys())
+        except (OSError, ValueError):
+            return []
+
+    def _restore_positions(self):
+        try:
+            with open(self.pos_path, encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        t = now_ms()
+        for name, d in saved.items():
+            st = self.syms.get(name)
+            if st is None:
+                log.warning("重启后 %s 不在品种列表里，它的未平仓模拟仓位被丢弃", name)
                 continue
-            rate, nxt = f[0], f[1]
-            if p["t_open"] < nxt <= t and (venue, nxt) not in p["credited"]:
-                short = (venue == "okx") == (p["dir"] == "A")      # A: 空 OKX 多 Bitget
-                p["funding_usd"] += (1 if short else -1) * rate * self.notional
-                p["credited"].add((venue, nxt))
+            p = d["pos"]
+            p["credited"] = {tuple(x) for x in p.get("credited", [])}
+            st.pos = p
+            if d.get("mu") is not None:                 # 接着用重启前的均值，不重新预热
+                st.mu, st.mu_t, st.first_t = d["mu"], t, t - self.warmup_ms
+            self.n_open += 1
+            log.info("恢复未平仓仓位 %s %s", name, p["dir"])
+
+    async def run(self):
+        """定时驱动：盘口不变的时候也要检查超时、止损、信号确认，并定期保存持仓。"""
+        k = 0
+        while True:
+            await asyncio.sleep(0.5)
+            t = now_ms()
+            for st in self.syms.values():
+                if st.okx and st.bg:
+                    try:
+                        self._tick(st, t)
+                    except Exception as e:
+                        log.warning("处理 %s 出错: %r", st.name, e)
+            k += 1
+            if k % 60 == 0 and self.n_open:
+                self._save_positions()
 
     def _load_trades(self):
         if not os.path.exists(self.trades_path):
@@ -304,9 +436,19 @@ class Engine:
         self.trades = []
         if os.path.exists(self.trades_path):
             os.rename(self.trades_path, self.trades_path + f".{int(time.time())}.bak")
+            baks = sorted(f for f in os.listdir(self.data_dir)
+                          if f.startswith("paper_trades.csv.") and f.endswith(".bak"))
+            for f in baks[:-5]:                      # 只留最近 5 份备份
+                os.remove(os.path.join(self.data_dir, f))
         for st in self.syms.values():
+            if st.timer:                             # 取消已排队的开/平仓，否则清空后它还会成交
+                st.timer.cancel()
+            st.timer, st.pending, st.sig = None, False, None
             st.pos = None
             st.closed.clear()
+            st.cool_until = 0
+        self.n_open = 0
+        self._save_positions()
 
     # ------------------------------------------------------------ 给网页的数据
     def _unrealized(self, st):
@@ -314,7 +456,7 @@ class Engine:
             return None
         s_close = st.cur["s_bo"] if st.pos["dir"] == "A" else st.cur["s_ob"]
         gross = st.pos["s_open"] + s_close
-        return (gross - self.fee_rt) * self.notional / 1e4 + st.pos["funding_usd"]
+        return (gross - self.fee_rt) * st.pos.get("size", self.notional) / 1e4 + st.pos["funding_usd"]
 
     def state(self):
         t = now_ms()
@@ -332,21 +474,12 @@ class Engine:
             E, src = self.entry_for(name)
             c = st.cur
             if c is None:
-                status = "数据中断" if st.okx or st.bg else "等待行情"
+                status = "等待行情" if not (st.okx and st.bg) else \
+                    "行情中断（持仓中，无法平仓）" if st.pos else "行情中断"
             elif st.pos:
                 status = "持仓 A（空OKX 多Bitget）" if st.pos["dir"] == "A" else "持仓 B（空Bitget 多OKX）"
-            elif E is None:
-                status = "不做（回测）"
-            elif self._tripped(st, t):
-                status = f"熔断：24h 亏 {self._loss_24h(st, t):.1f} USD，暂停开仓"
-            elif self._near_settlement(name, t):
-                status = "资金费结算前后，暂停开仓"
-            elif abs(c["basis"]) > self.max_basis_bps:
-                status = f"价格异常 {c['basis']:+.0f} bps，暂停开仓"
-            elif t - (st.first_t or t) < self.warmup_ms:
-                status = f"预热 {int((t - st.first_t) / 60000)}/{int(self.warmup_ms / 60000)} 分钟"
             else:
-                status = "空仓"
+                status = self._entry_block(st, c, t, E) or "空仓"
             fo = self.funding_rates.get(("okx", name))
             fb = self.funding_rates.get(("bitget", name))
             rows.append(dict(
@@ -360,9 +493,10 @@ class Engine:
                 d_spread=round(spread, 4), d_fee=round(fee, 4), d_funding=round(fund, 4),
                 d_net=round(net, 4), d_cycles=len(trs),
                 d_net_bps=round(net / self.capital * 1e4, 2) if trs else None,     # 窗口内实际赚到的
-                d_apr=round(net / self.capital / days * 365 * 100, 2) if trs and window_ms >= 3_600_000 else None,
+                d_apr=round(net / self.capital / days * 365 * 100, 2) if trs and window_ms >= 86_400_000 else None,
                 unrealized=self._unrealized(st),
                 pos_age_s=(t - st.pos["t_open"]) / 1000 if st.pos else None,
+                pos_size=st.pos.get("size", self.notional) if st.pos else None,
             ))
         all_net = sum(tr["net_usd"] for tr in self.trades)
         d_net = sum(r["d_net"] for r in rows)
@@ -376,7 +510,8 @@ class Engine:
             now=t, started=self.started_ms, window_h=round(window_ms / 3.6e6, 2),
             fee_scenario=self.fee_scenario, fee_rt=self.fee_rt, notional=self.notional,
             leverage=self.leverage, capital_per_sym=self.capital, capital_all=cap_all,
-            threshold_src=self.threshold_src,
+            threshold_src=self.threshold_src, max_open=self.max_open,
+            feed_lag_ms={v: round(x) for v, x in self.lag_excess.items()},
             summary=dict(
                 d_net=round(d_net, 4), d_cycles=sum(r["d_cycles"] for r in rows),
                 d_apr_all=round(d_net / cap_all / days * 365 * 100, 2) if cap_all and window_ms >= 3_600_000 else None,

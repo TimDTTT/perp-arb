@@ -49,21 +49,27 @@ class Recorder:
     行情写盘。为了控制数据量：
       - 每 flush_ms 毫秒把每个 (交易所, 品种) 的最新盘口写一次（中间的变化只保留最后一个）
       - 价格没变时最多每秒写一次
+      - 心跳：某个币的盘口超过 heartbeat_ms 没变化、但它的连接还活着时，把最后的盘口再写一行。
+        这样回测能区分"价格没变"（有心跳）和"断线"（没有数据）。
     每小时切一个文件，旧文件在后台线程压缩成 .csv.gz，超过 keep_days 天的自动删除。
     """
     HEADER = "ts_local_ms,venue,symbol,bid,bid_sz_usd,ask,ask_sz_usd,ts_exch_ms\n"
 
-    def __init__(self, outdir, flush_ms=100, keep_days=30):
+    def __init__(self, outdir, flush_ms=100, keep_days=30, alive=None, heartbeat_ms=5000):
         self.outdir = outdir
         os.makedirs(outdir, exist_ok=True)
         self.flush_s = flush_ms / 1000
         self.keep_days = keep_days
         self.cur_hour = None
         self.f = None
-        self.pending = {}       # (venue, symbol) -> (t, bid, ask, line)
-        self.last = {}          # (venue, symbol) -> (bid, ask, t_written)
+        self.alive = alive      # alive(venue, symbol) -> 这个币的连接是否正常；None = 不写心跳
+        self.heartbeat_ms = heartbeat_ms
+        self.last_hb_scan = 0
+        self.pending = {}       # (venue, symbol) -> (t, bid, ask, 行内容（不含时间戳）)
+        self.last = {}          # (venue, symbol) -> (bid, ask, t_written, 行内容)
         self.rows_written = 0
         self.funding_path = os.path.join(outdir, "funding.csv")
+        self._last_funding = {}
         if not os.path.exists(self.funding_path):
             with open(self.funding_path, "w") as f:
                 f.write("ts_local_ms,venue,symbol,funding_rate,interval_h,next_funding_ms\n")
@@ -119,22 +125,27 @@ class Recorder:
     def bbo(self, venue, symbol, bid, bid_sz_usd, ask, ask_sz_usd, ts_exch):
         t = now_ms()
         self.pending[(venue, symbol)] = (
-            t, bid, ask, f"{t},{venue},{symbol},{bid},{bid_sz_usd:.0f},{ask},{ask_sz_usd:.0f},{ts_exch}\n")
+            t, bid, ask, f"{venue},{symbol},{bid},{bid_sz_usd:.0f},{ask},{ask_sz_usd:.0f},{ts_exch}\n")
 
     def drain(self):
-        if not self.pending:
-            return
-        self._rotate()
         rows = sorted(self.pending.items(), key=lambda kv: kv[1][0])
         self.pending = {}
         out = []
-        for key, (t, bid, ask, line) in rows:
+        for key, (t, bid, ask, tail) in rows:
             l = self.last.get(key)
             if l and l[0] == bid and l[1] == ask and t - l[2] < 1000:
                 continue
-            self.last[key] = (bid, ask, t)
-            out.append(line)
+            self.last[key] = (bid, ask, t, tail)
+            out.append(f"{t},{tail}")
+        t = now_ms()
+        if self.alive and t - self.last_hb_scan >= 1000:          # 心跳
+            self.last_hb_scan = t
+            for key, (bid, ask, tw, tail) in list(self.last.items()):
+                if t - tw >= self.heartbeat_ms and self.alive(*key):
+                    self.last[key] = (bid, ask, t, tail)
+                    out.append(f"{t},{tail}")
         if out:
+            self._rotate()
             self.f.write("".join(out))
             self.rows_written += len(out)
 
@@ -147,6 +158,10 @@ class Recorder:
                 log.warning("写盘失败: %r", e)
 
     def funding(self, venue, symbol, rate, interval_h, next_ms):
+        key, val = (venue, symbol), (str(rate), str(next_ms))
+        if self._last_funding.get(key) == val:       # 费率和结算时间都没变就不重复写，避免文件无限变大
+            return
+        self._last_funding[key] = val
         with open(self.funding_path, "a") as f:
             f.write(f"{now_ms()},{venue},{symbol},{rate},{interval_h},{next_ms}\n")
 
@@ -154,6 +169,21 @@ class Recorder:
         self.drain()
         if self.f:
             self.f.flush()
+
+
+def load_config(path):
+    """
+    读运行配置。config.json 不在 git 里（网页改参数会写它，放进 git 每次更新都会冲突）；
+    第一次运行时从仓库自带的 config.default.json 复制一份。
+    """
+    if not os.path.exists(path):
+        default = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.default.json")
+        if not os.path.exists(default):
+            return {}
+        shutil.copyfile(default, path)
+        log.info("没有找到 %s，已从 config.default.json 复制一份", path)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
 
 
 # ---------------------------------------------------------------- 消息解析（纯函数，方便测试）
@@ -230,11 +260,17 @@ class Stats:
     def __init__(self):
         self.n = defaultdict(int)           # 本周期消息数
         self.total = defaultdict(int)       # 累计消息数
-        self.connected = {}                 # venue -> bool
+        self.connected = {}                 # 连接名 -> bool
         self.last_error = {}
+        self.last_msg = {}                  # 连接名 -> 最近收到任何消息（含 pong）的时间
 
 
-async def ws_loop(name, url, sub_msgs, handler, stats, ping_every=20):
+async def ws_loop(name, url, sub_msgs, handler, stats, ping_every=20, silence_s=60, no_data_s=180):
+    """
+    一条行情连接。除了断线重连，还有两个看门狗：
+      - silence_s 秒没有收到任何消息（连 pong 都没有）→ 连接已经死了，重连
+      - no_data_s 秒没有任何行情数据 → 订阅可能掉了，重连
+    """
     backoff = 1
     while True:
         try:
@@ -244,20 +280,28 @@ async def ws_loop(name, url, sub_msgs, handler, stats, ping_every=20):
                 log.info("%s 已连接并订阅", name)
                 stats.connected[name] = True
                 backoff = 1
-                last_ping = time.time()
+                last_ping = last_any = last_data = time.time()
+                stats.last_msg[name] = last_any
                 while True:
                     try:
-                        msg = await asyncio.wait_for(ws.recv(), timeout=ping_every)
+                        msg = await asyncio.wait_for(ws.recv(), timeout=min(ping_every, 5))
                     except asyncio.TimeoutError:
                         msg = None
-                    if time.time() - last_ping >= ping_every:
+                    now = time.time()
+                    if now - last_ping >= ping_every:
                         await ws.send("ping")
-                        last_ping = time.time()
-                    if msg is None:
-                        continue
-                    k = handler(msg)
-                    stats.n[name] += k
-                    stats.total[name] += k
+                        last_ping = now
+                    if msg is not None:
+                        last_any = stats.last_msg[name] = now
+                        k = handler(msg)
+                        if k:
+                            last_data = now
+                        stats.n[name] += k
+                        stats.total[name] += k
+                    if now - last_any > silence_s:
+                        raise ConnectionError(f"{silence_s} 秒没有收到任何消息")
+                    if now - last_data > no_data_s:
+                        raise ConnectionError(f"{no_data_s} 秒没有行情数据")
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -279,6 +323,8 @@ async def funding_loop(symbols, sinks, every_s=300):
     async def get(url):
         return await loop.run_in_executor(None, http_json, url)
 
+    warned = set()
+
     while True:
         for s in symbols:
             try:
@@ -288,7 +334,9 @@ async def funding_loop(symbols, sinks, every_s=300):
                 for k in sinks:
                     k.funding("okx", s, d["fundingRate"], interval, ft)
             except Exception as e:
-                log.debug("OKX funding %s: %r", s, e)
+                if ("okx", s) not in warned:
+                    warned.add(("okx", s))
+                    log.warning("OKX 资金费查询失败 %s: %r（之后不再重复提示）", s, e)
             try:
                 d = (await get(f"{BG_REST}/api/v2/mix/market/current-fund-rate"
                                f"?symbol={bg_inst(s)}&productType=USDT-FUTURES"))["data"][0]
@@ -296,7 +344,9 @@ async def funding_loop(symbols, sinks, every_s=300):
                     k.funding("bitget", s, d["fundingRate"], d.get("fundingRateInterval", ""),
                               d.get("nextUpdate", ""))
             except Exception as e:
-                log.debug("Bitget funding %s: %r", s, e)
+                if ("bitget", s) not in warned:
+                    warned.add(("bitget", s))
+                    log.warning("Bitget 资金费查询失败 %s: %r（之后不再重复提示）", s, e)
             await asyncio.sleep(0.2)
         await asyncio.sleep(every_s)
 
@@ -366,7 +416,10 @@ def resolve_symbols(symbols):
 
 
 def feed_tasks(symbols, ct_val, sinks, stats, okx_channel="bbo-tbt"):
-    """返回行情相关的协程列表。sinks：有 bbo(...) 和 funding(...) 方法的对象。"""
+    """
+    返回 (协程列表, conn_of)。sinks：有 bbo(...) 和 funding(...) 方法的对象。
+    conn_of[(交易所, 品种)] = 这个品种所在的连接名，配合 make_alive 判断它的行情是否可信。
+    """
     def on_okx(msg):
         rows = parse_okx(msg, ct_val)
         for r in rows:
@@ -382,18 +435,30 @@ def feed_tasks(symbols, ct_val, sinks, stats, okx_channel="bbo-tbt"):
         return len(rows)
 
     # 每条连接的品种数有上限（Bitget 建议单连接少于 50 个频道），币多时分成多条连接
-    tasks = []
+    tasks, conn_of = [], {}
     for k, group in enumerate(chunks(symbols, 100), 1):
         subs = [{"op": "subscribe", "args": [{"channel": okx_channel, "instId": okx_inst(s)} for s in c]}
                 for c in chunks(group, 20)]
         tasks.append(ws_loop(f"okx#{k}", OKX_WS, subs, on_okx, stats))
+        conn_of.update({("okx", s): f"okx#{k}" for s in group})
     for k, group in enumerate(chunks(symbols, 40), 1):
         subs = [{"op": "subscribe", "args": [{"instType": "USDT-FUTURES", "channel": "books1",
                                               "instId": bg_inst(s)} for s in c]}
                 for c in chunks(group, 20)]
         tasks.append(ws_loop(f"bitget#{k}", BG_WS, subs, on_bg, stats, ping_every=25))
+        conn_of.update({("bitget", s): f"bitget#{k}" for s in group})
     tasks.append(funding_loop(symbols, sinks))
-    return tasks
+    return tasks, conn_of
+
+
+def make_alive(stats, conn_of, max_silence_s=45):
+    """返回 alive(交易所, 品种)：这个品种所在的连接已连上，且最近 max_silence_s 秒内收到过消息。"""
+    def alive(venue, sym):
+        name = conn_of.get((venue, sym))
+        if name is None:
+            return True
+        return bool(stats.connected.get(name)) and time.time() - stats.last_msg.get(name, 0) < max_silence_s
+    return alive
 
 
 def pick_symbols(cfg):
@@ -413,7 +478,7 @@ def pick_symbols(cfg):
 
 
 async def main(args):
-    cfg = json.load(open(args.config)) if os.path.exists(args.config) else {}
+    cfg = load_config(args.config)
     symbols = [s.upper() for s in args.symbols] if args.symbols else pick_symbols(cfg)[0]
     if not symbols:
         raise SystemExit("没有品种：在 config.json 里写 symbols，或者用 --symbols")
@@ -421,8 +486,9 @@ async def main(args):
     log.info("采集 %d 个品种: %s", len(symbols), " ".join(symbols))
     rec = Recorder(args.out, keep_days=cfg.get("keep_days", 30))
     stats = Stats()
-    await asyncio.gather(*feed_tasks(symbols, ct_val, [rec], stats, cfg.get("okx_channel", "bbo-tbt")),
-                         rec.run(), report_loop(stats, rec))
+    tasks, conn_of = feed_tasks(symbols, ct_val, [rec], stats, cfg.get("okx_channel", "bbo-tbt"))
+    rec.alive = make_alive(stats, conn_of)
+    await asyncio.gather(*tasks, rec.run(), report_loop(stats, rec))
 
 
 if __name__ == "__main__":

@@ -11,3 +11,6 @@ venv/
 # 本地临时文件
 *.tmp
 *.log
+# 运行配置（网页改参数会写它；第一次运行时从 config.default.json 复制）
+config.json
+config.json.bak

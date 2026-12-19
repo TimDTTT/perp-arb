@@ -210,7 +210,13 @@
         <label>资金费结算后暂停 分钟<input type="number" step="1" data-k="backtest.funding_block_after_min"></label>
         <label>止损 bps<input type="number" step="1" data-k="backtest.stop_loss_bps"><span class="h">按当前价平仓的价差亏损超过这个值就平仓，0 = 不止损</span></label>
         <label>价格异常 bps<input type="number" step="10" data-k="backtest.max_basis_bps"><span class="h">两边价差超过这个值时暂停开仓</span></label>
-        <label>行情过期 ms<input type="number" data-k="backtest.stale_ms"><span class="h">超过这个时间没更新就不交易</span></label>
+        <label>盘口最长有效 ms<input type="number" step="1000" data-k="backtest.quote_max_age_ms"><span class="h">连接正常时，盘口没变化最多信任这么久</span></label>
+        <label>行情延迟上限 ms<input type="number" step="100" data-k="backtest.max_feed_lag_ms"><span class="h">某个交易所的行情比平时慢这么多时暂停开仓</span></label>
+        <label>最小下单比例<input type="number" step="0.05" data-k="backtest.min_trade_frac"><span class="h">下单金额不超过盘口一档的量；不足每腿金额的这个比例就不做</span></label>
+        <label>资金费规避 bps<input type="number" step="1" data-k="backtest.max_funding_pay_bps"><span class="h">1 分钟内要结算、且这笔仓位要净付超过这么多时，先平仓</span></label>
+        <label>止损后冷却 分钟<input type="number" step="5" data-k="backtest.stop_cooldown_min"><span class="h">一个币止损后，这段时间内不再开它</span></label>
+        <label>最多同时持仓<input type="number" step="1" data-k="backtest.max_open_positions" data-int="1"><span class="h">所有币同时出信号通常是行情出问题，不是机会</span></label>
+        <label>回测最少笔数<input type="number" step="1" data-k="backtest.min_trades_half" data-int="1"><span class="h">前后半段各至少这么多笔才判"做"</span></label>
         <label>回测时间网格 ms<input type="number" data-k="backtest.grid_ms"></label>
         <label>回测最少数据 小时<input type="number" data-k="backtest.min_hours"><span class="h">少于这个时长的品种标"数据不足"</span></label>
         <label>回测阈值候选 bps<input type="text" data-k="backtest.entry_bps_grid" data-list="1"><span class="h">逗号分隔</span></label>
@@ -271,6 +277,7 @@ const px = v => isNum(v) ? String(+v.toPrecision(8)) : "—";
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 async function api(path, opts) {
+  if (opts && opts.method === "POST") opts.headers = Object.assign({ "X-Perp-Arb": "1" }, opts.headers);
   const r = await fetch(path, opts);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
@@ -368,7 +375,7 @@ function renderOverview() {
   const T = [
     ["24h 净收益", fmt(m.d_net, 2, true), `USD · ${m.d_cycles} 次循环`, cls(m.d_net)],
     ["24h 年化（全部品种）", isNum(m.d_apr_all) ? fmt(m.d_apr_all, 1, true) + "%" : "—",
-      isNum(m.d_apr_all) ? `按 ${fmt(S.capital_all, 0)} USD 保证金${S.window_h < 24 ? ` · 仅 ${S.window_h} 小时数据` : ""}` : "运行不足 1 小时，暂不计算", cls(m.d_apr_all)],
+      isNum(m.d_apr_all) ? `按 ${fmt(S.capital_all, 0)} USD 保证金${S.window_h < 24 ? ` · 仅 ${S.window_h} 小时数据，波动很大，仅供参考` : ""}` : "运行不足 1 小时，暂不计算", cls(m.d_apr_all)],
     ["累计净收益", fmt(m.total_net, 2, true), `USD · ${m.total_trades} 笔`, cls(m.total_net)],
     ["当前持仓", `${m.open_positions}`, `浮动 ${fmt(m.unrealized, 2, true)} USD`, ""],
     ["有交易的品种", `${m.active_syms} / ${S.rows.length}`, "过去 24 小时", ""],
@@ -386,7 +393,7 @@ function renderOverview() {
   const rows = [...S.rows].sort((a, b) => (b.holding - a.holding) || (b.d_net - a.d_net) || a.symbol.localeCompare(b.symbol));
   $("ovBody").innerHTML = rows.map(r => {
     const idle = r.d_cycles === 0 && !r.holding;
-    const pill = r.holding ? `<span class="pill hold">${esc(r.status)} · ${dur(r.pos_age_s)}</span>`
+    const pill = r.holding ? `<span class="pill hold">${esc(r.status)} · ${dur(r.pos_age_s)} · ${fmt(r.pos_size, 0)} USD</span>`
                : `<span class="pill ${r.status.startsWith("不做") ? "off" : ""}">${esc(r.status)}</span>`;
     return `<tr class="click ${idle ? "idle" : ""}" data-sym="${r.symbol}">
       <td class="sym">${r.symbol}</td><td class="l">${pill}</td>
@@ -408,7 +415,7 @@ async function refreshTrades() {
     <td class="sym">${t.symbol}<span class="s">${dtm(t.t_close)}</span></td>
     <td class="l">${t.dir === "A" ? "空 OKX / 多 Bitget" : "空 Bitget / 多 OKX"}</td>
     <td>${tm(t.t_open)}</td><td>${dur((t.t_close - t.t_open) / 1000)}</td>
-    <td class="${cls(t.gross_bps - t.fee_bps)}">${fmt(t.gross_bps, 1)}<span class="s">阈值 ${fmt(t.entry_bps, 0)}</span></td>
+    <td class="${cls(t.gross_bps - t.fee_bps)}">${fmt(t.gross_bps, 1)}<span class="s">${fmt(t.notional, 0)} USD</span></td>
     <td class="${cls(t.spread_usd)}">${fmt(t.spread_usd, 2, true)}</td><td>${fmt(t.fee_usd, 2)}</td>
     <td class="${cls(t.funding_usd)}">${fmt(t.funding_usd, 2, true)}</td>
     <td class="${cls(t.net_usd)}"><b>${fmt(t.net_usd, 2, true)}</b></td><td class="l muted">${esc(t.reason)}</td></tr>`).join("")
@@ -525,6 +532,8 @@ async function refreshSystem() {
   const T = [
     ["模式", s.mode === "demo" ? "演示" : "实时行情", s.mode === "demo" ? "行情是模拟的" : "OKX + Bitget 公开行情"],
     ["运行时长", dur(s.uptime_s), ""],
+    ["行情延迟", ["okx", "bitget"].map(v => isNum(s.feed_lag_ms[v]) ? `${v === "okx" ? "OKX" : "Bitget"} ${fmt(s.feed_lag_ms[v], 0)}` : null).filter(Boolean).join(" · ") || "—",
+      Object.values(s.feed_lag_ms).some(x => x > 1500) ? "⚠ 比平时慢，已暂停开仓" : "毫秒，相对平时的最快水平"],
     ["已采集数据", `${fmt(s.data_mb, 1)} MB`, `${s.data_files} 个文件`],
     ["磁盘剩余", `${fmt(s.disk_free_gb, 1)} GB`, s.disk_free_gb < 2 ? "⚠ 空间不足" : ""],
   ];
