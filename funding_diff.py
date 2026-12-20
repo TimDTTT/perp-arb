@@ -129,6 +129,14 @@ def compute(sym, cur, hist, now, fee_rt_bps, spread_cost_bps, leverage=2, hold_d
     return row
 
 
+def is_candidate(r):
+    """候选：近 3 天和近 7 天都在收钱、7 天里最多 1 天净付钱（至少有 3 天记录）、预估年化 ≥ 10%。"""
+    st = r.get("stable")
+    return bool(r.get("d3") is not None and r["d3"] > 0 and r.get("d7") is not None and r["d7"] > 0
+                and st and st[1] >= 3 and st[0] >= st[1] - 1
+                and r.get("apr_pct") is not None and r["apr_pct"] >= 10)
+
+
 def demo_history(sym, now, rng=None):
     """演示模式用的假历史：每个币一个随机的长期费率差，加噪声。"""
     rng = rng or random.Random(hash(sym) & 0xffff)

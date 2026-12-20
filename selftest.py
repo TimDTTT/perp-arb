@@ -598,6 +598,61 @@ def test_funding_diff():
     print("资金费差测试 OK：周期换算、实收、稳定天数、回本、年化")
 
 
+def test_alerts():
+    """企业微信提醒：候选出现/消失、冷却期不重复、连接断开/恢复、每日汇总只发一次。"""
+    import asyncio
+    import types
+    import alerts
+    import collector as col
+
+    sent = []
+    clock = [1_800_000_000.0]
+    stats = col.Stats()
+    stats.connected = {"okx#1": True}
+    stats.last_msg = {"okx#1": clock[0]}
+    app = types.SimpleNamespace(stats=stats, engine=None, started=clock[0], symbols=["XYZ"],
+                                args=types.SimpleNamespace(demo=False))
+    cand = dict(symbol="XYZ", candidate=True, direction="空OKX 多Bitget", d1=12.0, d3=12.0, d7=10.0,
+                stable=[7, 7], breakeven_days=2.0, apr_pct=35.0, now_daily_bps=12.0)
+    plain = dict(cand, candidate=False, d3=1.0, d7=1.0, apr_pct=-5.0)
+    early = dict(plain, symbol="ABC", now_daily_bps=40.0, d1=25.0)
+    snd = lambda url, c: (sent.append(c) or (True, "ok"))
+
+    async def run(d):
+        a = alerts.Alerter(app, "http://hook", {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
+        await a.check_funding([cand, early])
+        assert len(sent) == 2 and "候选：XYZ" in sent[0] and "+35.0%" in sent[0] and "ABC" in sent[1], sent
+        await a.check_funding([cand, early])                 # 冷却期内不重复
+        assert len(sent) == 2
+        await a.check_funding([plain])                        # 候选消失
+        assert len(sent) == 3 and "不再是候选" in sent[2]
+        b = alerts.Alerter(app, "http://hook", {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
+        await b.check_funding([early])                        # 重启后冷却状态还在
+        assert len(sent) == 3
+        # 连接：断开不到 5 分钟不提醒，超过提醒一次，恢复再提醒
+        stats.connected["okx#1"] = False
+        await a.check_connections(); clock[0] += 200; await a.check_connections()
+        assert len(sent) == 3
+        clock[0] += 200; await a.check_connections(); await a.check_connections()
+        assert len(sent) == 4 and "断开" in sent[3]
+        stats.connected["okx#1"], stats.last_msg["okx#1"] = True, clock[0]
+        await a.check_connections()
+        assert len(sent) == 5 and "恢复" in sent[4]
+        # 每日汇总：北京时间 9 点发一次
+        while a._local().tm_hour != 9:
+            clock[0] += 3600
+        await a.check_daily([cand]); await a.check_daily([cand])
+        assert len(sent) == 6 and "每日汇总" in sent[5] and "XYZ" in sent[5], sent[5:]
+        # 没配置 Webhook：不发，记录失败原因
+        c = alerts.Alerter(app, "", {}, os.path.join(d, "c.json"), clock=lambda: clock[0])
+        ok, msg = await c.send("t", ["x"])
+        assert not ok and "PERP_ARB_WECOM_WEBHOOK" in msg
+
+    with tempfile.TemporaryDirectory() as d:
+        asyncio.run(run(d))
+    print("企业微信提醒测试 OK：候选、冷却、连接断开恢复、每日汇总")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -618,4 +673,5 @@ if __name__ == "__main__":
     test_funding_credit_and_reset()
     test_heartbeat_and_watchdog()
     test_funding_diff()
+    test_alerts()
     print("全部通过")

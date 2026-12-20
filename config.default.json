@@ -80,5 +80,12 @@
     "default_entry_bps": 8,
     "use_backtest_thresholds": true
   },
-  "keep_days": 30
+  "keep_days": 30,
+  "alerts": {
+    "daily_hour": 9,
+    "tz_offset_h": 8,
+    "conn_down_min": 5,
+    "early_diff_bps": 30,
+    "cooldown_h": 12
+  }
 }

@@ -24,6 +24,7 @@ import time
 
 from aiohttp import web
 
+import alerts
 import collector
 import funding_diff
 from engine import DemoFeed, Engine
@@ -50,6 +51,8 @@ class App:
         self.msg_rate = {}
         self.volumes = {}
         self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
+        self.alerter = alerts.Alerter(self, alerts.webhook_from_env(), self.cfg,
+                                      os.path.join(self.data_dir, "alerts_state.json"))
 
     # ------------------------------------------------------------ 启动行情
     async def start_feeds(self, app):
@@ -81,6 +84,8 @@ class App:
             asyncio.create_task(self.engine.run()),
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
             asyncio.create_task(self._funding_history_loop())]
+        if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
+            self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
 
     async def stop_feeds(self, app):
@@ -116,10 +121,10 @@ class App:
             await asyncio.sleep(every_s)
 
     # ------------------------------------------------------------ API
-    async def api_funding(self, req):
-        if not self.engine:
-            return web.json_response({"loading": True})
+    def funding_rows(self):
         e, now = self.engine, int(time.time() * 1000)
+        if not e:
+            return []
         rows = []
         for s in self.symbols:
             if self.args.demo:
@@ -132,9 +137,17 @@ class App:
             r = funding_diff.compute(s, cur, self.fhist.get(s), now, e.fee_rt,
                                      spread if spread is not None else 4.0, e.leverage)
             r["spread_known"] = spread is not None
+            r["candidate"] = funding_diff.is_candidate(r)
             rows.append(r)
-        rows.sort(key=lambda r: -(r.get("apr_pct") if r.get("apr_pct") is not None else -1e9))
-        return web.json_response(dict(rows=rows, updated=self.fhist_t, now=now, fee_rt=e.fee_rt,
+        rows.sort(key=lambda r: (not r["candidate"], -(r.get("apr_pct") if r.get("apr_pct") is not None else -1e9)))
+        return rows
+
+    async def api_funding(self, req):
+        if not self.engine:
+            return web.json_response({"loading": True})
+        e = self.engine
+        rows = self.funding_rows()
+        return web.json_response(dict(rows=rows, updated=self.fhist_t, now=int(time.time() * 1000), fee_rt=e.fee_rt,
                                       leverage=e.leverage, notional=e.notional,
                                       mode="demo" if self.args.demo else "live"))
 
@@ -178,7 +191,13 @@ class App:
             connected=self.stats.connected, msg_rate=self.msg_rate, total=self.stats.total,
             last_error=self.stats.last_error, data_dir=self.data_dir, data_mb=round(size / 1e6, 1),
             data_files=files, disk_free_gb=round(du.free / 1e9, 1),
+            alerts=dict(configured=self.alerter.configured, daily_hour=self.alerter.daily_hour,
+                        recent=[dict(t=t, title=ti, ok=ok, msg=m) for t, ti, ok, m in self.alerter.recent]),
         ))
+
+    async def api_alert_test(self, req):
+        ok, msg = await self.alerter.send("🔔 测试消息", ["> 收到这条说明企业微信提醒已经配置好了"])
+        return web.json_response({"ok": ok, "msg": msg, "error": msg}, status=200 if ok else 400)
 
     async def api_config_get(self, req):
         return web.json_response(self.cfg)
@@ -200,6 +219,7 @@ class App:
         os.replace(tmp, self.config_path)
         self.cfg = new
         self.engine.reload(new)
+        self.alerter.reload(new)
         return web.json_response({"ok": True, "restart_needed": restart})
 
     async def api_backtest_get(self, req):
@@ -246,6 +266,7 @@ DEFAULTS = {
                  "quote_max_age_ms": 60000, "max_feed_lag_ms": 1500, "min_trade_frac": 0.25,
                  "max_funding_pay_bps": 10, "stop_cooldown_min": 30, "max_open_positions": 15,
                  "min_trades_half": 5},
+    "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 
@@ -349,6 +370,7 @@ def main():
         web.get("/api/trades", a.api_trades),
         web.get("/api/system", a.api_system),
         web.get("/api/funding", a.api_funding),
+        web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),
         web.get("/api/backtest", a.api_backtest_get),

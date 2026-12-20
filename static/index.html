@@ -284,6 +284,7 @@
         <tbody id="sysBody"></tbody>
       </table>
     </div>
+    <div class="card panel" id="sysAlerts"></div>
     <div class="card panel" id="sysSyms"></div>
   </section>
 </main>
@@ -494,14 +495,11 @@ async function refreshSpread() {
 }
 
 // ------------------------------------------------------------ 回测
-function fdCandidate(r) {
-  return isNum(r.d3) && r.d3 > 0 && isNum(r.d7) && r.d7 > 0 && r.stable && r.stable[1] >= 3 &&
-    r.stable[0] >= r.stable[1] - 1 && isNum(r.apr_pct) && r.apr_pct >= 10;
-}
+const fdCandidate = r => !!r.candidate;
 async function refreshFunding() {
   const F = await api("/api/funding");
   if (F.loading) return;
-  const rows = F.rows.slice().sort((a, b) => fdCandidate(b) - fdCandidate(a)), cand = rows.filter(fdCandidate);
+  const rows = F.rows, cand = rows.filter(fdCandidate);
   const best = cand.length ? cand[0] : null;
   $("fdTiles").innerHTML = [
     ["候选品种", `${cand.length} / ${rows.length}`, "持续收钱、够稳定、年化 ≥ 10%", cand.length ? "pos" : "muted"],
@@ -588,6 +586,7 @@ $("paperReset").onclick = async () => {
 };
 
 // ------------------------------------------------------------ 系统
+let alStatus = "";
 async function refreshSystem() {
   const s = await api("/api/system");
   const T = [
@@ -608,6 +607,17 @@ async function refreshSystem() {
       <td>${fmt(s.msg_rate[v] ?? 0, 1)}</td><td>${(s.total[v] || 0).toLocaleString()}</td>
       <td class="l muted">${esc(s.last_error[v] || "—")}</td></tr>`;
   }).join("");
+  const A = s.alerts || { recent: [] };
+  $("sysAlerts").innerHTML = `<h2>企业微信提醒<span class="s">${A.configured ? `已配置 · 每天 ${A.daily_hour} 点发汇总` : "未配置：在服务里设置环境变量 PERP_ARB_WECOM_WEBHOOK"}</span></h2>
+    <div class="row"><button class="btn" id="alTest">发一条测试消息</button><span class="msg" id="alMsg">${alStatus}</span></div>` +
+    (A.recent.length ? `<table><tbody>${A.recent.map(x => `<tr><td class="l muted">${dtm(x.t)}</td><td class="l">${esc(x.title)}</td>
+      <td class="l ${x.ok ? "pos" : "neg"}">${x.ok ? "已发送" : "失败：" + esc(x.msg)}</td></tr>`).join("")}</tbody></table>` : '<div class="muted">还没有发过提醒</div>');
+  $("alTest").onclick = async () => {
+    $("alMsg").textContent = "发送中…";
+    try { await api("/api/alert/test", { method: "POST" }); alStatus = '<span class="pos">✓ 已发送，去企业微信群里看看</span>'; }
+    catch (e) { alStatus = `<span class="neg">✗ ${esc(e.message)}</span>`; }
+    $("alMsg").innerHTML = alStatus;
+  };
   const vol = v => v >= 1e9 ? (v / 1e9).toFixed(1) + "B" : v >= 1e6 ? (v / 1e6).toFixed(0) + "M" : (v / 1e3).toFixed(0) + "K";
   const symTxt = s.symbols.map(x => s.volumes[x] ? `${x} <span class="muted" style="font-size:12px">${vol(s.volumes[x])}</span>` : x).join(" · ");
   $("sysSyms").innerHTML = `<h2>品种<span class="s">${s.symbols.length} 个在运行 · ${s.universe_mode === "auto" ? "自动选币（数字是两边中较小的 24h 成交额，USD）" : "手动列表"} · 行情数据保留 ${s.keep_days} 天</span></h2><div style="line-height:1.9">${symTxt}</div>` +

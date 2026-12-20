@@ -72,6 +72,20 @@ sudo systemctl daemon-reload && sudo systemctl enable --now perp-arb
 
   然后在自己电脑上打开 http://127.0.0.1:8080 。这时 service 文件里的 `--host 0.0.0.0` 可以去掉。
 
+## 企业微信提醒
+
+在企业微信群里添加一个"群机器人"，复制它的 Webhook 地址，写进服务文件的环境变量 `PERP_ARB_WECOM_WEBHOOK`（地址相当于密码，不要放进 config.json 或 git），然后重启服务。在网页"系统"页点"发一条测试消息"确认能收到。
+
+会发的提醒：
+
+- 🟢 资金费差出现"候选"币（同一个币 12 小时内只提醒一次），⚪ 候选消失
+- 🟡 提前关注：某个币当前资金费差每天 ≥ 30 bps，且近 24 小时实收 ≥ 15 bps/天
+- ⚠ 行情连接断开超过 5 分钟，✅ 恢复
+- 🚀 程序启动（如果一天收到好几次，说明程序在反复崩溃重启）
+- 📋 每天北京时间 9 点的汇总
+
+时间、阈值在 config.json 的 `alerts` 里改（`daily_hour`、`tz_offset_h`、`conn_down_min`、`early_diff_bps`、`cooldown_h`）。演示模式不发提醒。
+
 ## 品种怎么选
 
 默认是**自动选币**：启动时查询两个交易所，选出两边都有 USDT 永续、且两边 24h 成交额都不低于 300 万 USD 的币，按成交额取前 60 个。
@@ -122,6 +136,7 @@ sudo systemctl restart perp-arb
 | `collector.py` | 交易所 WebSocket 连接（也可以单独运行，只采集数据） |
 | `analyze.py` / `report_html.py` | 回测和回测报告页 |
 | `funding_diff.py` | 资金费差：拉两边历史结算记录并计算 |
+| `alerts.py` | 企业微信提醒 |
 | `static/index.html` | 网页界面 |
 | `config.default.json` | 参数的出厂默认值（随代码更新） |
 | `config.json` | 实际使用的参数，网页上改的存在这里。不在 git 里，第一次运行时自动从 `config.default.json` 复制；每次保存前的上一版留在 `config.json.bak` |
@@ -135,7 +150,6 @@ sudo systemctl restart perp-arb
 - 两个交易所之间的资金划转成本没有计入
 - 回测是在同一段数据里挑阈值，挑出来的结果偏乐观；标"做"的币仍要用模拟交易再验证
 - 总览里的年化是用最近 24 小时外推的，波动很大；单个币不足 24 小时不显示年化
-- 程序出问题时没有主动通知（短信/邮件），需要自己打开网页看"系统"页
 
 ## 从旧版本更新（只需做一次）
 
