@@ -25,6 +25,7 @@ import time
 from aiohttp import web
 
 import collector
+import funding_diff
 from engine import DemoFeed, Engine
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +49,7 @@ class App:
         self.started = time.time()
         self.msg_rate = {}
         self.volumes = {}
+        self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
 
     # ------------------------------------------------------------ 启动行情
     async def start_feeds(self, app):
@@ -77,7 +79,8 @@ class App:
             self.recorder.alive = alive               # 连接活着时给不变价的币写心跳
         self.tasks = [asyncio.create_task(t) for t in tasks] + [
             asyncio.create_task(self.engine.run()),
-            asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping())]
+            asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
+            asyncio.create_task(self._funding_history_loop())]
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
 
     async def stop_feeds(self, app):
@@ -95,7 +98,46 @@ class App:
             self.stats.n.clear()
             self.recorder.flush()
 
+    async def _funding_history_loop(self, every_s=1800):
+        """每 30 分钟从两个交易所拉一次各币最近的资金费结算记录。"""
+        loop = asyncio.get_running_loop()
+        while True:
+            now = int(time.time() * 1000)
+            for s in list(self.symbols):
+                if self.args.demo:
+                    self.fhist[s], self.fdemo_cur[s] = funding_diff.demo_history(s, now)
+                    continue
+                h = await loop.run_in_executor(None, funding_diff.fetch_history, s)
+                old = self.fhist.get(s, {})
+                self.fhist[s] = {v: h[v] if h[v] is not None else old.get(v) for v in ("okx", "bitget")}
+                await asyncio.sleep(0.3)
+            self.fhist_t = int(time.time() * 1000)
+            log.info("资金费历史已更新：%d 个品种", len(self.fhist))
+            await asyncio.sleep(every_s)
+
     # ------------------------------------------------------------ API
+    async def api_funding(self, req):
+        if not self.engine:
+            return web.json_response({"loading": True})
+        e, now = self.engine, int(time.time() * 1000)
+        rows = []
+        for s in self.symbols:
+            if self.args.demo:
+                cur = self.fdemo_cur.get(s, {})
+            else:
+                cur = {v: (f[0], f[1], f[2]) if (f := e.funding_rates.get((v, s))) else None
+                       for v in ("okx", "bitget")}
+            st = e.syms.get(s)
+            spread = 2 * st.cur["exit_cost"] if st and st.cur else None
+            r = funding_diff.compute(s, cur, self.fhist.get(s), now, e.fee_rt,
+                                     spread if spread is not None else 4.0, e.leverage)
+            r["spread_known"] = spread is not None
+            rows.append(r)
+        rows.sort(key=lambda r: -(r.get("apr_pct") if r.get("apr_pct") is not None else -1e9))
+        return web.json_response(dict(rows=rows, updated=self.fhist_t, now=now, fee_rt=e.fee_rt,
+                                      leverage=e.leverage, notional=e.notional,
+                                      mode="demo" if self.args.demo else "live"))
+
     async def index(self, req):
         return web.FileResponse(os.path.join(ROOT, "static", "index.html"))
 
@@ -306,6 +348,7 @@ def main():
         web.get("/api/spread", a.api_spread),
         web.get("/api/trades", a.api_trades),
         web.get("/api/system", a.api_system),
+        web.get("/api/funding", a.api_funding),
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),
         web.get("/api/backtest", a.api_backtest_get),

@@ -558,6 +558,46 @@ def test_funding_credit_and_reset():
     print("资金费记账 / 清空记录测试 OK")
 
 
+def test_funding_diff():
+    """资金费差：周期不同先换算成每天；按当前方向用实际结算记录算每天实收、稳定天数、回本和年化。"""
+    import funding_diff as fd
+    import collector as col
+    H, D = 3_600_000, 86_400_000
+    now = 1_800_000_000_000
+    # OKX 每 8 小时 +0.01%（每天 3 bps）；Bitget 每 4 小时 +0.03%（每天 18 bps）→ 空 Bitget 多 OKX，每天收 15 bps
+    ho = [(now - k * 8 * H, 0.0001) for k in range(22)][::-1]
+    hb = [(now - k * 4 * H, 0.0003) for k in range(43)][::-1]
+    cur = {"okx": (0.0001, now + 8 * H, ""), "bitget": (0.0003, now + 4 * H, "4")}
+    r = fd.compute("XYZ", cur, {"okx": ho, "bitget": hb}, now, 22, 2, leverage=2)
+    assert r["direction"] == "空Bitget 多OKX" and abs(r["now_daily_bps"] - 15) < 1e-6, r
+    assert r["okx"]["interval_h"] == 8 and r["bitget"]["interval_h"] == 4
+    assert abs(r["d3"] - 15) < 0.6 and abs(r["d7"] - 15) < 0.6, r
+    assert r["stable"] == [7, 7] and r["cost_bps"] == 24 and abs(r["breakeven_days"] - 1.6) < 0.1
+    assert abs(r["apr_pct"] - (r["d3"] - 24 / 7) / 1e4 * 365 * 100) < 0.1
+    # 费率前几天反向：稳定天数下降、7 天平均变小
+    hb2 = [(t, -0.0003 if t < now - 3 * D else 0.0003) for t, _ in hb]
+    r2 = fd.compute("XYZ", cur, {"okx": ho, "bitget": hb2}, now, 22, 2)
+    assert r2["stable"][0] == 3 and r2["d7"] < r2["d3"], r2
+    # 只有一边有费率 → 不给方向；历史太短 → 不算 7 天
+    assert fd.compute("XYZ", {"okx": cur["okx"], "bitget": None}, None, now, 22, 2)["direction"] is None
+    r3 = fd.compute("XYZ", cur, {"okx": ho[-4:], "bitget": hb[-7:]}, now, 22, 2)
+    assert r3["d7"] is None and r3["d1"] is not None
+    # 拉取：解析两个交易所的返回格式，一边失败不影响另一边
+    real = col.http_json
+    def fake(url):
+        if "okx" in url:
+            return {"data": [{"fundingTime": "1800000000000", "fundingRate": "0.0002", "realizedRate": "0.00019"},
+                             {"fundingTime": "1799971200000", "fundingRate": "0.0001", "realizedRate": ""}]}
+        raise OSError("bitget down")
+    col.http_json = fake
+    try:
+        h = fd.fetch_history("XYZ")
+    finally:
+        col.http_json = real
+    assert h["okx"] == [(1799971200000, 0.0001), (1800000000000, 0.00019)] and h["bitget"] is None, h
+    print("资金费差测试 OK：周期换算、实收、稳定天数、回本、年化")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -577,4 +617,5 @@ if __name__ == "__main__":
     test_backtest_funding_and_depth()
     test_funding_credit_and_reset()
     test_heartbeat_and_watchdog()
+    test_funding_diff()
     print("全部通过")

@@ -94,6 +94,7 @@
   <nav id="nav">
     <button data-t="overview" class="on">总览</button>
     <button data-t="spread">实时价差</button>
+    <button data-t="funding">资金费差</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -159,6 +160,34 @@
           带子越宽，说明交易成本越高；带子始终够不到虚线的币，就是做不了的币。
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- ======================= 资金费差 ======================= -->
+  <section id="funding">
+    <div class="sub">在资金费率高的交易所做空、低的交易所做多，价格涨跌两边抵消，赚两边资金费的差。这一页只观察、不开仓。</div>
+    <div class="tiles" id="fdTiles"></div>
+    <div class="card tablebox"><table>
+      <thead><tr>
+        <th>品种</th><th class="l">方向<span class="s">空高的、多低的</span></th>
+        <th>OKX 当前<span class="s">每期 · 周期 → 每天</span></th><th>Bitget 当前<span class="s">每期 · 周期 → 每天</span></th>
+        <th>当前差<span class="s">bps / 天</span></th>
+        <th>近 24h 实收<span class="s">bps / 天</span></th><th>近 3 天实收<span class="s">bps / 天</span></th><th>近 7 天实收<span class="s">bps / 天</span></th>
+        <th>稳定<span class="s">净收钱的天数</span></th>
+        <th>进出成本<span class="s">bps</span></th><th>回本<span class="s">按近 3 天</span></th>
+        <th>预估年化<span class="s">持有 7 天，扣成本</span></th>
+      </tr></thead>
+      <tbody id="fdBody"></tbody>
+    </table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7">
+      <b style="color:var(--ink);font-weight:500">怎么看：</b>两个交易所的结算周期不同（8 小时、4 小时、1 小时），所以先把费率统一换算成"每天多少 bps"再比较。
+      <b style="color:var(--ink);font-weight:500">当前差</b>是按现在的预测费率算的，结算前还会变；
+      <b style="color:var(--ink);font-weight:500">近 N 天实收</b>是假设一直按这个方向持仓，按两边实际结算记录算出来每天能收多少，更可靠。
+      <b style="color:var(--ink);font-weight:500">稳定</b>是过去 7 个 24 小时里有几天是净收钱的。
+      <b style="color:var(--ink);font-weight:500">进出成本</b> = 往返手续费 + 开仓和平仓两次吃两边买卖价差。
+      <b style="color:var(--ink);font-weight:500">预估年化</b>用近 3 天实收，假设持有 7 天、扣掉一次进出成本，按 2 倍杠杆的保证金计算。
+      标"候选"的币需要同时满足：近 3 天和近 7 天都在收钱、7 天里至少 6 天净收钱、预估年化 ≥ 10%。
+      没有计入的风险：开平仓时两边价格差的变化、一边先爆仓、费率突然反转。
     </div>
   </section>
 
@@ -292,6 +321,7 @@ function go(t) {
   document.querySelectorAll("#nav button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
   document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === t));
   if (t === "spread") refreshSpread();
+  if (t === "funding") refreshFunding();
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -464,6 +494,37 @@ async function refreshSpread() {
 }
 
 // ------------------------------------------------------------ 回测
+function fdCandidate(r) {
+  return isNum(r.d3) && r.d3 > 0 && isNum(r.d7) && r.d7 > 0 && r.stable && r.stable[1] >= 3 &&
+    r.stable[0] >= r.stable[1] - 1 && isNum(r.apr_pct) && r.apr_pct >= 10;
+}
+async function refreshFunding() {
+  const F = await api("/api/funding");
+  if (F.loading) return;
+  const rows = F.rows.slice().sort((a, b) => fdCandidate(b) - fdCandidate(a)), cand = rows.filter(fdCandidate);
+  const best = cand.length ? cand[0] : null;
+  $("fdTiles").innerHTML = [
+    ["候选品种", `${cand.length} / ${rows.length}`, "持续收钱、够稳定、年化 ≥ 10%", cand.length ? "pos" : "muted"],
+    ["最高预估年化（候选）", best ? fmt(best.apr_pct, 1, true) + "%" : "—", best ? `${best.symbol} · ${best.direction}` : "暂时没有", best ? "pos" : "muted"],
+    ["历史结算记录", F.updated ? dtm(F.updated) : "正在拉取…", "每 30 分钟更新一次", ""],
+    ["计算口径", `${F.leverage} 倍杠杆`, `往返手续费 ${fmt(F.fee_rt, 0)} bps · 每腿 ${fmt(F.notional, 0)} USD`, ""],
+  ].map(([k, v, n, c]) => `<div class="card tile"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const side = x => x ? `${fmt(x.rate_bps, 2)} · ${fmt(x.interval_h, 0)}h → <b class="${cls(x.daily_bps)}">${fmt(x.daily_bps, 1)}</b>` : "—";
+  const d = v => `<td class="${cls(v)}">${fmt(v, 1, true)}</td>`;
+  $("fdBody").innerHTML = rows.map(r => {
+    const c = fdCandidate(r);
+    return `<tr class="${c ? "" : "idle"}">
+      <td><span class="sym">${esc(r.symbol)}</span>${c ? ' <span class="pill hold">候选</span>' : ""}</td>
+      <td class="l">${r.direction ? esc(r.direction) : '<span class="muted">缺少费率</span>'}</td>
+      <td>${side(r.okx)}</td><td>${side(r.bitget)}</td>
+      <td>${fmt(r.now_daily_bps, 1)}</td>${d(r.d1)}${d(r.d3)}${d(r.d7)}
+      <td>${r.stable ? `${r.stable[0]} / ${r.stable[1]}` : "—"}</td>
+      <td>${fmt(r.cost_bps, 1)}${r.spread_known === false ? '<span class="s">估算</span>' : ""}</td>
+      <td>${isNum(r.breakeven_days) ? fmt(r.breakeven_days, 1) + " 天" : "—"}</td>
+      <td class="${cls(r.apr_pct)}">${isNum(r.apr_pct) ? fmt(r.apr_pct, 1, true) + "%" : "—"}</td></tr>`;
+  }).join("") || `<tr><td colspan="12" class="empty">正在拉取资金费数据…</td></tr>`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -574,6 +635,7 @@ async function loop() {
   try {
     if (tab === "overview") await refreshTrades();
     if (tab === "spread") await refreshSpread();
+    if (tab === "funding") await refreshFunding();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
