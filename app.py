@@ -51,7 +51,7 @@ class App:
         self.msg_rate = {}
         self.volumes = {}
         self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
-        self.alerter = alerts.Alerter(self, alerts.webhook_from_env(), self.cfg,
+        self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
                                       os.path.join(self.data_dir, "alerts_state.json"))
 
     # ------------------------------------------------------------ 启动行情
@@ -191,12 +191,12 @@ class App:
             connected=self.stats.connected, msg_rate=self.msg_rate, total=self.stats.total,
             last_error=self.stats.last_error, data_dir=self.data_dir, data_mb=round(size / 1e6, 1),
             data_files=files, disk_free_gb=round(du.free / 1e9, 1),
-            alerts=dict(configured=self.alerter.configured, daily_hour=self.alerter.daily_hour,
+            alerts=dict(configured=self.alerter.configured, channel=self.alerter.channel_name, daily_hour=self.alerter.daily_hour,
                         recent=[dict(t=t, title=ti, ok=ok, msg=m) for t, ti, ok, m in self.alerter.recent]),
         ))
 
     async def api_alert_test(self, req):
-        ok, msg = await self.alerter.send("🔔 测试消息", ["> 收到这条说明企业微信提醒已经配置好了"])
+        ok, msg = await self.alerter.send("🔔 测试消息", ["> 收到这条说明消息提醒已经配置好了"])
         return web.json_response({"ok": ok, "msg": msg, "error": msg}, status=200 if ok else 400)
 
     async def api_config_get(self, req):

@@ -1,8 +1,8 @@
 """
-企业微信提醒：通过企业微信群机器人的 Webhook 发消息。
-
-Webhook 地址相当于密码（谁拿到都能往群里发消息），所以不放在 config.json 里，
-而是放在环境变量 PERP_ARB_WECOM_WEBHOOK（完整地址，或只填 key=后面那一串）。
+消息提醒。支持三种推送方式，用环境变量配置其中一个（密钥相当于密码，不放进 config.json 或 git）：
+  PERP_ARB_SERVERCHAN_KEY   Server酱 SendKey：推送到个人微信（关注"方糖"服务号）
+  PERP_ARB_PUSHPLUS_TOKEN   PushPlus token：推送到个人微信
+  PERP_ARB_WECOM_WEBHOOK    企业微信群机器人 Webhook（完整地址，或只填 key= 后面那一串）
 
 提醒内容：
   - 资金费差出现"候选"币 / 候选币消失
@@ -16,6 +16,7 @@ import collections
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 
@@ -25,28 +26,61 @@ log = logging.getLogger("alerts")
 WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="
 
 
-def webhook_from_env():
-    v = os.environ.get("PERP_ARB_WECOM_WEBHOOK", "").strip()
-    if not v:
-        return ""
-    return v if v.startswith("http") else WECOM + v
+CHANNEL_NAMES = {"serverchan": "Server酱（个人微信）", "pushplus": "PushPlus（个人微信）", "wecom": "企业微信群机器人"}
 
 
-def post_wecom(url, content, timeout=10):
-    """发一条 markdown 消息。返回 (成功?, 说明)。"""
-    body = json.dumps({"msgtype": "markdown", "markdown": {"content": content[:4000]}}).encode()
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+def channel_from_env(env=None):
+    """返回 (方式, 密钥或地址)；都没设置时返回 None。"""
+    env = os.environ if env is None else env
+    for kind, var in (("serverchan", "PERP_ARB_SERVERCHAN_KEY"), ("pushplus", "PERP_ARB_PUSHPLUS_TOKEN"),
+                      ("wecom", "PERP_ARB_WECOM_WEBHOOK")):
+        v = env.get(var, "").strip()
+        if v:
+            if kind == "wecom" and not v.startswith("http"):
+                v = WECOM + v
+            return kind, v
+    return None
+
+
+def _plain_md(content):
+    return re.sub(r"</?font[^>]*>", "", content)
+
+
+def build_request(channel, title, content):
+    """返回 (url, 请求体 bytes, Content-Type)。"""
+    kind, key = channel
+    if kind == "wecom":
+        body = {"msgtype": "markdown", "markdown": {"content": content[:4000]}}
+        return key, json.dumps(body).encode(), "application/json"
+    text = _plain_md(content)
+    if kind == "pushplus":
+        body = {"token": key, "title": title[:100], "content": text, "template": "markdown"}
+        return "https://www.pushplus.plus/send", json.dumps(body).encode(), "application/json"
+    m = re.match(r"^sctp(\d+)t", key)                     # Server酱³ 的 SendKey 以 sctp 开头
+    url = f"https://{m.group(1)}.push.ft07.com/send/{key}.send" if m else f"https://sctapi.ftqq.com/{key}.send"
+    body = {"title": title[:32], "desp": text}
+    return url, json.dumps(body).encode(), "application/json"
+
+
+def post_message(channel, title, content, timeout=10):
+    """发一条消息。返回 (成功?, 说明)。"""
+    url, body, ctype = build_request(channel, title, content)
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": ctype})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             j = json.loads(r.read().decode())
-        return j.get("errcode") == 0, j.get("errmsg", "")
     except Exception as e:
         return False, repr(e)
+    if channel[0] == "wecom":
+        return j.get("errcode") == 0, j.get("errmsg", "")
+    if channel[0] == "pushplus":
+        return j.get("code") == 200, str(j.get("msg", ""))
+    return j.get("code") == 0, str(j.get("message") or j.get("info") or "")
 
 
 class Alerter:
-    def __init__(self, app, webhook, cfg, state_path, sender=post_wecom, clock=time.time):
-        self.app, self.webhook, self.sender, self.clock = app, webhook, sender, clock
+    def __init__(self, app, channel, cfg, state_path, sender=post_message, clock=time.time):
+        self.app, self.channel, self.sender, self.clock = app, channel, sender, clock
         self.state_path = state_path
         self.recent = collections.deque(maxlen=20)       # (时间, 标题, 成功?, 说明)
         self.down_since, self.down_alerted = {}, set()
@@ -71,7 +105,11 @@ class Alerter:
 
     @property
     def configured(self):
-        return bool(self.webhook)
+        return bool(self.channel)
+
+    @property
+    def channel_name(self):
+        return CHANNEL_NAMES.get(self.channel[0], "") if self.channel else ""
 
     def _save(self):
         tmp = self.state_path + ".tmp"
@@ -87,10 +125,11 @@ class Alerter:
 
     async def send(self, title, lines):
         content = f"**{title}**\n" + "\n".join(lines) + f"\n<font color=\"comment\">{self._stamp()} · 套利控制台</font>"
-        if not self.webhook:
-            ok, msg = False, "没有设置 PERP_ARB_WECOM_WEBHOOK"
+        if not self.channel:
+            ok, msg = False, "没有设置推送密钥（PERP_ARB_SERVERCHAN_KEY）"
         else:
-            ok, msg = await asyncio.get_running_loop().run_in_executor(None, self.sender, self.webhook, content)
+            ok, msg = await asyncio.get_running_loop().run_in_executor(
+                None, self.sender, self.channel, title, content)
         self.recent.appendleft((int(self.clock() * 1000), title, ok, msg))
         (log.info if ok else log.warning)("提醒 %s：%s %s", title, "已发送" if ok else "发送失败", msg)
         return ok, msg

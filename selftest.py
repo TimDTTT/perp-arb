@@ -599,8 +599,9 @@ def test_funding_diff():
 
 
 def test_alerts():
-    """企业微信提醒：候选出现/消失、冷却期不重复、连接断开/恢复、每日汇总只发一次。"""
+    """微信提醒：候选出现/消失、冷却期不重复、连接断开/恢复、每日汇总只发一次。"""
     import asyncio
+    import json
     import types
     import alerts
     import collector as col
@@ -616,17 +617,17 @@ def test_alerts():
                 stable=[7, 7], breakeven_days=2.0, apr_pct=35.0, now_daily_bps=12.0)
     plain = dict(cand, candidate=False, d3=1.0, d7=1.0, apr_pct=-5.0)
     early = dict(plain, symbol="ABC", now_daily_bps=40.0, d1=25.0)
-    snd = lambda url, c: (sent.append(c) or (True, "ok"))
+    snd = lambda ch, title, c: (sent.append(title + "\n" + c) or (True, "ok"))
 
     async def run(d):
-        a = alerts.Alerter(app, "http://hook", {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
+        a = alerts.Alerter(app, ("serverchan", "k"), {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
         await a.check_funding([cand, early])
         assert len(sent) == 2 and "候选：XYZ" in sent[0] and "+35.0%" in sent[0] and "ABC" in sent[1], sent
         await a.check_funding([cand, early])                 # 冷却期内不重复
         assert len(sent) == 2
         await a.check_funding([plain])                        # 候选消失
         assert len(sent) == 3 and "不再是候选" in sent[2]
-        b = alerts.Alerter(app, "http://hook", {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
+        b = alerts.Alerter(app, ("serverchan", "k"), {}, os.path.join(d, "s.json"), sender=snd, clock=lambda: clock[0])
         await b.check_funding([early])                        # 重启后冷却状态还在
         assert len(sent) == 3
         # 连接：断开不到 5 分钟不提醒，超过提醒一次，恢复再提醒
@@ -644,13 +645,23 @@ def test_alerts():
         await a.check_daily([cand]); await a.check_daily([cand])
         assert len(sent) == 6 and "每日汇总" in sent[5] and "XYZ" in sent[5], sent[5:]
         # 没配置 Webhook：不发，记录失败原因
-        c = alerts.Alerter(app, "", {}, os.path.join(d, "c.json"), clock=lambda: clock[0])
+        c = alerts.Alerter(app, None, {}, os.path.join(d, "c.json"), clock=lambda: clock[0])
         ok, msg = await c.send("t", ["x"])
-        assert not ok and "PERP_ARB_WECOM_WEBHOOK" in msg
+        assert not ok and "PERP_ARB_SERVERCHAN_KEY" in msg
+        # 三种推送方式的请求格式
+        ch = alerts.channel_from_env({"PERP_ARB_SERVERCHAN_KEY": " SCT123abc "})
+        url, body, _ = alerts.build_request(ch, "标题", "**x** <font color=\"info\">+1%</font>")
+        assert url == "https://sctapi.ftqq.com/SCT123abc.send" and json.loads(body) == {"title": "标题", "desp": "**x** +1%"}
+        url, _, _ = alerts.build_request(("serverchan", "sctp9527tABC"), "t", "x")
+        assert url == "https://9527.push.ft07.com/send/sctp9527tABC.send"
+        url, body, _ = alerts.build_request(alerts.channel_from_env({"PERP_ARB_PUSHPLUS_TOKEN": "tok"}), "t", "x")
+        assert url.endswith("pushplus.plus/send") and json.loads(body)["token"] == "tok"
+        ch = alerts.channel_from_env({"PERP_ARB_WECOM_WEBHOOK": "abc"})
+        assert ch == ("wecom", alerts.WECOM + "abc") and alerts.channel_from_env({}) is None
 
     with tempfile.TemporaryDirectory() as d:
         asyncio.run(run(d))
-    print("企业微信提醒测试 OK：候选、冷却、连接断开恢复、每日汇总")
+    print("微信提醒测试 OK：候选、冷却、连接断开恢复、每日汇总")
 
 
 if __name__ == "__main__":

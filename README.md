@@ -72,9 +72,11 @@ sudo systemctl daemon-reload && sudo systemctl enable --now perp-arb
 
   然后在自己电脑上打开 http://127.0.0.1:8080 。这时 service 文件里的 `--host 0.0.0.0` 可以去掉。
 
-## 企业微信提醒
+## 微信提醒
 
-在企业微信群里添加一个"群机器人"，复制它的 Webhook 地址，写进服务文件的环境变量 `PERP_ARB_WECOM_WEBHOOK`（地址相当于密码，不要放进 config.json 或 git），然后重启服务。在网页"系统"页点"发一条测试消息"确认能收到。
+推送到个人微信，推荐用 [Server酱](https://sct.ftqq.com)：微信扫码登录，关注"方糖"服务号，复制 SendKey，写进服务文件的环境变量 `PERP_ARB_SERVERCHAN_KEY`，然后重启服务。在网页"系统"页点"发一条测试消息"确认能收到。免费版每天最多 5 条，平时只有启动和每日汇总两条，够用。
+
+也支持 PushPlus（`PERP_ARB_PUSHPLUS_TOKEN`）和企业微信群机器人（`PERP_ARB_WECOM_WEBHOOK`），三选一。密钥相当于密码，不要放进 config.json 或 git。
 
 会发的提醒：
 
@@ -136,7 +138,7 @@ sudo systemctl restart perp-arb
 | `collector.py` | 交易所 WebSocket 连接（也可以单独运行，只采集数据） |
 | `analyze.py` / `report_html.py` | 回测和回测报告页 |
 | `funding_diff.py` | 资金费差：拉两边历史结算记录并计算 |
-| `alerts.py` | 企业微信提醒 |
+| `alerts.py` | 微信提醒（Server酱 / PushPlus / 企业微信） |
 | `static/index.html` | 网页界面 |
 | `config.default.json` | 参数的出厂默认值（随代码更新） |
 | `config.json` | 实际使用的参数，网页上改的存在这里。不在 git 里，第一次运行时自动从 `config.default.json` 复制；每次保存前的上一版留在 `config.json.bak` |

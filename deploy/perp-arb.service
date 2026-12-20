@@ -13,7 +13,9 @@ Wants=network-online.target
 User=ubuntu
 WorkingDirectory=/home/ubuntu/perp-arb
 Environment=PERP_ARB_PASSWORD=改成你自己的长密码
-# 企业微信群机器人的 Webhook 地址（可选，不填就不发提醒）
+# 微信提醒（可选，三选一，不填就不发）：Server酱 SendKey / PushPlus token / 企业微信群机器人地址
+#Environment=PERP_ARB_SERVERCHAN_KEY=SCTxxxx
+#Environment=PERP_ARB_PUSHPLUS_TOKEN=xxxx
 #Environment=PERP_ARB_WECOM_WEBHOOK=https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx
 ExecStart=/home/ubuntu/perp-arb/.venv/bin/python app.py --host 0.0.0.0 --port 8080
 Restart=always
