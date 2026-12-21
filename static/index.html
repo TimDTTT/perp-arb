@@ -3,94 +3,156 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>价差套利控制台</title>
+<title>套利工作台</title>
 <style>
   :root {
-    --page: #0b0b0b; --surface: #191919; --surface-2: #222; --hover: #1f1f1f;
-    --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
-    --pos: #53c556; --neg: #eb6263; --warn: #fbb315; --series: #338ced;
+    color-scheme: dark;
+    --page: #060b14; --surface: #0c1424; --surface-2: #121d33; --hover: #142139;
+    --ink: #e6edf7; --ink-2: #8193ad; --grid: #18243a; --axis: #2a3a57; --line: rgba(80,160,255,.14);
+    --pos: #0fa5c4; --neg: #f0457a; --pos-ink: #4fd3ea; --neg-ink: #ff7398;
+    --warn: #f5b83d; --series: #38bdf8; --glow: rgba(56,189,248,.35);
+    --mono: "JetBrains Mono", "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--page); color: var(--ink);
+  body { margin: 0; color: var(--ink); min-height: 100vh;
+         background: radial-gradient(1200px 500px at 15% -10%, rgba(15,165,196,.10), transparent 60%),
+                     radial-gradient(900px 400px at 90% -5%, rgba(240,69,122,.07), transparent 60%), var(--page);
          font: 14px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
-  header { display: flex; align-items: center; gap: 20px; padding: 0 24px; height: 56px;
-           border-bottom: 1px solid var(--grid); background: var(--surface); position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 16px; font-weight: 600; margin: 0; white-space: nowrap; }
-  nav { display: flex; gap: 4px; overflow-x: auto; }
-  nav button { background: none; border: 0; color: var(--ink-2); font: inherit; padding: 8px 14px;
-               border-radius: 6px; cursor: pointer; white-space: nowrap; }
-  nav button.on { color: var(--ink); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--axis); }
+  header { display: flex; align-items: center; gap: 22px; padding: 0 20px; height: 58px; position: sticky; top: 0; z-index: 5;
+           border-bottom: 1px solid var(--line); backdrop-filter: blur(10px);
+           background: linear-gradient(90deg, rgba(15,165,196,.16), rgba(56,189,248,.05) 35%, rgba(152,100,255,.08) 70%, rgba(240,69,122,.12)), rgba(8,14,26,.88); }
+  header::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+                  background: linear-gradient(90deg, transparent, var(--pos), var(--series), var(--neg), transparent); opacity: .6; }
+  header h1 { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 650; margin: 0; white-space: nowrap; letter-spacing: .3px; }
+  header h1 svg { filter: drop-shadow(0 0 6px var(--glow)); }
+  header h1 small { font-weight: 400; color: var(--ink-2); font-size: 12px; }
+  nav { display: flex; gap: 2px; overflow-x: auto; padding: 4px; border-radius: 10px; background: rgba(6,11,20,.55); border: 1px solid var(--line); }
+  nav button { background: none; border: 0; color: var(--ink-2); font: inherit; padding: 6px 14px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+  nav button:hover { color: var(--ink); }
+  nav button.on { color: #fff; background: linear-gradient(180deg, rgba(56,189,248,.28), rgba(56,189,248,.10));
+                  box-shadow: inset 0 0 0 1px rgba(56,189,248,.55), 0 0 14px rgba(56,189,248,.25); }
   nav button:focus-visible, .btn:focus-visible { outline: 2px solid var(--series); }
-  .hdr-r { margin-left: auto; display: flex; gap: 14px; align-items: center; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
-  .banner { background: #2a2108; color: var(--warn); border-bottom: 1px solid #4a3a0c; padding: 8px 24px; font-size: 13px; }
-  main { max-width: 1400px; margin: 0 auto; padding: 22px 24px 60px; }
-  section { display: none; } section.on { display: block; }
-  .sub { color: var(--ink-2); font-size: 13px; margin-bottom: 16px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
-  .card { background: var(--surface); border: 1px solid var(--grid); border-radius: 10px; }
-  .tile { padding: 14px 16px; }
-  .tile .k { color: var(--ink-2); font-size: 12px; }
-  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .hdr-r { margin-left: auto; display: flex; gap: 16px; align-items: center; color: var(--ink-2); font-size: 12px; white-space: nowrap; font-family: var(--mono); }
+  .hdr-r b { font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 0; }
+  .dot.live { background: var(--pos); box-shadow: 0 0 0 0 rgba(15,165,196,.7); animation: pulse 1.8s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(15,165,196,.7); } 70% { box-shadow: 0 0 0 8px rgba(15,165,196,0); } 100% { box-shadow: 0 0 0 0 rgba(15,165,196,0); } }
+  @media (prefers-reduced-motion: reduce) { .dot.live, .glowdot { animation: none !important; } }
+  .banner { background: rgba(245,184,61,.08); color: var(--warn); border-bottom: 1px solid rgba(245,184,61,.25); padding: 7px 22px; font-size: 13px; }
+  main { max-width: 1600px; margin: 0 auto; padding: 18px 20px 60px; }
+  section { display: none; } section.on { display: block; animation: fadein .25s ease; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .sub { color: var(--ink-2); font-size: 13px; margin-bottom: 14px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .card { background: linear-gradient(180deg, rgba(18,29,51,.85), rgba(12,20,36,.92)); border: 1px solid var(--line); border-radius: 12px;
+          box-shadow: inset 0 1px 0 rgba(255,255,255,.03), 0 8px 24px rgba(0,0,0,.25); }
+  .tile { padding: 14px 16px; position: relative; overflow: hidden; }
+  .tile::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent, var(--axis)); opacity: .9; }
+  .tile .k { color: var(--ink-2); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .tile .v { font-size: 26px; font-weight: 600; font-family: var(--mono); letter-spacing: -.5px; margin-top: 4px; }
   .tile .n { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
-  .panel { padding: 14px 16px; margin-bottom: 16px; }
-  .panel h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
-  .panel h2 .s { color: var(--ink-2); font-weight: 400; font-size: 12px; margin-left: 8px; }
-  .tablebox { overflow-x: auto; margin-bottom: 16px; }
-  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-  th { text-align: right; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 10px 12px;
+  .panel { padding: 14px 16px; margin-bottom: 14px; }
+  .panel h2, .ttl { font-size: 13.5px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; color: #cfe6ff; }
+  .panel h2::before, .ttl::before { content: ""; width: 3px; height: 13px; border-radius: 2px; background: linear-gradient(var(--series), var(--pos)); box-shadow: 0 0 8px var(--glow); }
+  .panel h2 .s { color: var(--ink-2); font-weight: 400; font-size: 12px; }
+  .tablebox { overflow-x: auto; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: right; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 10px 12px; background: rgba(6,11,20,.35);
        border-bottom: 1px solid var(--grid); white-space: nowrap; }
-  th .s, td .s { display: block; font-size: 11.5px; color: var(--ink-2); font-weight: 400; }
+  th .s, td .s { display: block; font-size: 11.5px; color: var(--ink-2); font-weight: 400; font-family: inherit; }
   th:first-child, td:first-child, th.l, td.l { text-align: left; }
-  td { text-align: right; padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  td { text-align: right; padding: 9px 12px; border-bottom: 1px solid var(--grid); white-space: nowrap; font-family: var(--mono); font-size: 13px; }
+  td.l, td .pill, td.txt { font-family: inherit; }
   tbody tr:last-child td { border-bottom: 0; }
-  tbody tr.click { cursor: pointer; } tbody tr.click:hover td { background: var(--hover); }
+  tbody tr.click { cursor: pointer; } tbody tr:hover td { background: var(--hover); }
   tr.idle td { color: var(--ink-2); }
-  .sym { font-weight: 600; color: var(--ink); }
-  .pos { color: var(--pos); } .neg { color: var(--neg); } .muted { color: var(--ink-2); } .warn { color: var(--warn); }
-  .pill { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--axis); color: var(--ink-2); }
-  .pill.hold { color: var(--series); border-color: var(--series); }
-  .pill.off { opacity: .7; }
-  svg text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
-  #tip { position: fixed; pointer-events: none; background: #000; border: 1px solid var(--axis); color: var(--ink);
-         font-size: 12px; padding: 7px 9px; border-radius: 6px; display: none; z-index: 20;
-         font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.6; }
-  .split { display: grid; grid-template-columns: 220px 1fr; gap: 16px; }
-  @media (max-width: 860px) { .split { grid-template-columns: 1fr; } }
-  .symlist { padding: 6px; max-height: 640px; overflow-y: auto; }
-  .symlist button { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none;
-                    border: 0; color: var(--ink); font: inherit; padding: 8px 10px; border-radius: 6px; cursor: pointer;
-                    font-variant-numeric: tabular-nums; }
+  .sym { font-weight: 650; color: var(--ink); font-family: inherit; letter-spacing: .3px; }
+  .pos { color: var(--pos-ink); } .neg { color: var(--neg-ink); } .muted { color: var(--ink-2); } .warn { color: var(--warn); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 9px; border-radius: 999px;
+          border: 1px solid var(--axis); color: var(--ink-2); background: rgba(6,11,20,.35); }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink-2); opacity: .7; }
+  .pill.hold { color: var(--series); border-color: rgba(56,189,248,.6); background: rgba(56,189,248,.08); box-shadow: 0 0 10px rgba(56,189,248,.18); }
+  .pill.hold::before { background: var(--series); opacity: 1; box-shadow: 0 0 6px var(--series); }
+  .pill.idle::before { background: var(--pos); }
+  .pill.off { opacity: .6; } .pill.off::before { background: transparent; border: 1px solid var(--ink-2); }
+  .pill.bad { color: var(--warn); border-color: rgba(245,184,61,.45); } .pill.bad::before { background: var(--warn); }
+  svg text { fill: var(--ink-2); font-size: 11px; font-family: var(--mono); }
+  #tip { position: fixed; pointer-events: none; background: rgba(6,11,20,.94); border: 1px solid rgba(56,189,248,.4); color: var(--ink);
+         font-size: 12px; padding: 8px 10px; border-radius: 8px; display: none; z-index: 20; box-shadow: 0 6px 24px rgba(0,0,0,.5);
+         font-family: var(--mono); white-space: nowrap; line-height: 1.6; }
+  /* —— 实时价差：三栏终端 —— */
+  .term { display: grid; grid-template-columns: 210px minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
+  @media (max-width: 1250px) { .term { grid-template-columns: 190px minmax(0, 1fr); } .term > .rcol { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; } }
+  @media (max-width: 760px) { .term { grid-template-columns: 1fr; } }
+  .rcol > .card { margin-bottom: 14px; }
+  .symlist { padding: 8px; max-height: calc(100vh - 110px); overflow-y: auto; position: sticky; top: 76px; }
+  .symlist .hd { color: var(--ink-2); font-size: 12px; padding: 4px 8px 8px; display: flex; justify-content: space-between; }
+  .symlist button { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none; gap: 6px;
+                    border: 1px solid transparent; color: var(--ink); font: inherit; padding: 7px 9px; border-radius: 8px; cursor: pointer; }
   .symlist button:hover { background: var(--hover); }
-  .symlist button.on { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--axis); }
-  .symlist .r { color: var(--ink-2); font-size: 12px; }
-  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; margin-top: 12px; }
-  .kv div { font-variant-numeric: tabular-nums; } .kv .k { color: var(--ink-2); font-size: 12px; display: block; }
+  .symlist button.on { background: linear-gradient(90deg, rgba(56,189,248,.18), rgba(56,189,248,.04)); border-color: rgba(56,189,248,.45); }
+  .symlist .nm { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .symlist .r { font-size: 12px; font-family: var(--mono); }
+  .coin { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; flex: none;
+          color: #cfe6ff; background: radial-gradient(circle at 30% 30%, rgba(56,189,248,.45), rgba(18,29,51,.9)); border: 1px solid rgba(56,189,248,.35); }
+  .qhead { display: flex; align-items: center; gap: 22px; padding: 12px 16px; margin-bottom: 14px; flex-wrap: wrap; }
+  .qhead .coin { width: 34px; height: 34px; font-size: 15px; }
+  .qhead .nm { font-size: 20px; font-weight: 700; } .qhead .nm small { display: block; font-size: 12px; color: var(--ink-2); font-weight: 400; }
+  .qhead .big { font-family: var(--mono); font-size: 30px; font-weight: 600; letter-spacing: -1px; }
+  .qhead .big small { display: block; font-size: 12px; color: var(--ink-2); letter-spacing: 0; font-weight: 400; font-family: inherit; }
+  .qhead .chips { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { font-family: var(--mono); font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--axis); background: rgba(6,11,20,.4); }
+  .chip b { font-weight: 600; } .chip.a { border-color: rgba(15,165,196,.5); } .chip.b { border-color: rgba(240,69,122,.5); }
+  .chartcard { padding: 12px 14px 8px; margin-bottom: 14px; }
+  .toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; color: var(--ink-2); font-size: 12px; margin-bottom: 6px; }
+  .toolbar .ttl { margin: 0; }
+  .statrow { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+  .statrow > div { padding: 12px 16px; border-right: 1px solid var(--grid); }
+  .statrow > div:last-child { border-right: 0; }
+  .statrow .k { color: var(--ink-2); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .statrow .k i { width: 10px; height: 3px; border-radius: 2px; display: inline-block; }
+  .statrow .v { font-family: var(--mono); font-size: 16px; font-weight: 600; margin-top: 3px; }
+  .gauge { display: flex; flex-direction: column; align-items: center; padding: 4px 0 6px; }
+  .bars { display: grid; gap: 12px; margin-top: 6px; }
+  .bar .lab { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); margin-bottom: 5px; }
+  .bar .lab b { font-family: var(--mono); color: var(--ink); font-weight: 600; }
+  .bar .track { position: relative; height: 8px; border-radius: 4px; background: rgba(42,58,87,.55); overflow: visible; }
+  .bar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
+  .bar .mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); border-radius: 1px; }
+  .kv2 > div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--grid); font-size: 13px; }
+  .kv2 > div:last-child { border-bottom: 0; }
+  .kv2 .k { color: var(--ink-2); } .kv2 .v { font-family: var(--mono); text-align: right; }
+  .note { color: var(--ink-2); font-size: 12.5px; line-height: 1.75; } .note b { color: var(--ink); font-weight: 500; }
+  .glowdot { animation: breathe 1.6s ease-in-out infinite; }
+  @keyframes breathe { 0%, 100% { opacity: .35; } 50% { opacity: .9; } }
+  .split { display: grid; grid-template-columns: 220px 1fr; gap: 16px; }
   .legendline { display: flex; flex-wrap: wrap; gap: 16px; color: var(--ink-2); font-size: 12px; margin: 6px 0 0; }
   .sw { display: inline-block; width: 18px; height: 10px; vertical-align: -1px; margin-right: 6px; border-radius: 2px; }
-  .btn { background: var(--surface-2); color: var(--ink); border: 1px solid var(--axis); border-radius: 7px;
+  .btn { background: var(--surface-2); color: var(--ink); border: 1px solid var(--axis); border-radius: 8px;
          padding: 8px 16px; font: inherit; cursor: pointer; }
-  .btn.primary { background: #1d4f8a; border-color: var(--series); }
-  .btn.danger { color: var(--neg); }
+  .btn:hover { border-color: rgba(56,189,248,.5); }
+  .btn.primary { background: linear-gradient(180deg, #1c6fae, #155487); border-color: var(--series); box-shadow: 0 0 14px rgba(56,189,248,.25); }
+  .btn.danger { color: var(--neg-ink); }
   .btn:disabled { opacity: .5; cursor: default; }
   .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-  iframe { width: 100%; height: 900px; border: 1px solid var(--grid); border-radius: 10px; background: var(--page); }
-  pre { background: #000; border: 1px solid var(--grid); border-radius: 8px; padding: 10px; color: var(--ink-2);
-        font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
+  iframe { width: 100%; height: 900px; border: 1px solid var(--line); border-radius: 12px; background: var(--page); }
+  pre { background: #03070e; border: 1px solid var(--grid); border-radius: 8px; padding: 10px; color: var(--ink-2);
+        font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; font-family: var(--mono); }
   .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px 20px; }
   .form label { display: block; color: var(--ink-2); font-size: 12px; }
   .form label .h { display: block; font-size: 11.5px; opacity: .8; margin-top: 3px; }
-  input, select, textarea { width: 100%; margin-top: 5px; background: #0f0f0f; color: var(--ink);
-         border: 1px solid var(--axis); border-radius: 6px; padding: 7px 9px; font: inherit; font-variant-numeric: tabular-nums; }
+  input, select, textarea { width: 100%; margin-top: 5px; background: #070d18; color: var(--ink);
+         border: 1px solid var(--axis); border-radius: 7px; padding: 7px 9px; font: inherit; font-family: var(--mono); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--series); box-shadow: 0 0 0 3px rgba(56,189,248,.15); }
   input[type=checkbox] { width: auto; margin: 0 6px 0 0; vertical-align: -2px; }
   textarea { min-height: 70px; resize: vertical; }
   .msg { font-size: 13px; }
-  .empty { color: var(--ink-2); padding: 30px; text-align: center; }
+  .empty { color: var(--ink-2); padding: 30px; text-align: center; font-family: inherit; }
 </style>
 </head>
 <body>
 <header>
-  <h1>OKX × Bitget 价差套利</h1>
+  <h1><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="#38bdf8" stroke-opacity=".7"/><path d="M5 16 L10 11 L14 14 L21 7" fill="none" stroke="#0fa5c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19 L10 17 L14 19 L21 15" fill="none" stroke="#f0457a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>套利工作台<small>OKX × Bitget</small></h1>
   <nav id="nav">
     <button data-t="overview" class="on">总览</button>
     <button data-t="spread">实时价差</button>
@@ -139,25 +201,31 @@
 
   <!-- ======================= 实时价差 ======================= -->
   <section id="spread">
-    <div class="split">
+    <div class="term">
       <div class="card symlist" id="symList"></div>
       <div>
-        <div class="card panel">
-          <h2 id="spTitle">—</h2>
+        <div class="card qhead" id="spHead"></div>
+        <div class="card chartcard">
+          <div class="toolbar"><span class="ttl">价差偏离均值</span><span id="spSub"></span></div>
           <div id="spChart"></div>
-          <div class="legendline">
-            <span><span class="sw" style="background:#338ced"></span>价差偏离均值（中线）</span>
-            <span><span class="sw" style="background:rgba(51,140,237,.25)"></span>扣除开平仓成本和手续费后的区间</span>
-            <span><span class="sw" style="border-top:1px dashed #9c9c9c;height:0;border-radius:0"></span>入场阈值</span>
-            <span><span class="sw" style="background:rgba(239,239,239,.09)"></span>模拟持仓时段</span>
+          <div class="legendline" style="margin:4px 0 6px">
+            <span><span class="sw" style="background:#e6edf7;height:2px;vertical-align:3px"></span>偏离均值（bps）</span>
+            <span><span class="sw" style="background:rgba(56,189,248,.14)"></span>扣掉开平仓成本和手续费后的区间</span>
+            <span><span class="sw" style="background:#0fa5c4;height:2px;vertical-align:3px"></span>下沿 → 方向 A 开仓线</span>
+            <span><span class="sw" style="background:#f0457a;height:2px;vertical-align:3px"></span>上沿 → 方向 B 开仓线</span>
+            <span><span class="sw" style="background:rgba(56,189,248,.10);border:1px solid rgba(56,189,248,.5)"></span>模拟持仓</span>
           </div>
-          <div class="kv" id="spKv"></div>
         </div>
-        <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7">
-          <b style="color:var(--ink);font-weight:500">怎么看：</b>浅色带已经扣掉了开仓、平仓两次买卖价差和往返手续费。
-          <b style="color:var(--ink);font-weight:500">下沿</b>在上方虚线以上持续 1 秒 → 卖 OKX、买 Bitget（方向 A）；
-          <b style="color:var(--ink);font-weight:500">上沿</b>在下方虚线以下持续 1 秒 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
-          带子越宽，说明交易成本越高；带子始终够不到虚线的币，就是做不了的币。
+        <div class="card statrow" id="spStats"></div>
+      </div>
+      <div class="rcol">
+        <div class="card panel"><h2>离开仓还差多少<span class="s">按当前盘口</span></h2><div class="gauge" id="spGauge"></div><div class="bars" id="spBars"></div></div>
+        <div class="card panel"><h2>盘口与成本</h2><div class="kv2" id="spKv"></div></div>
+        <div class="card panel note">
+          <b>怎么看：</b>浅色带已经扣掉了开仓、平仓两次买卖价差和往返手续费。
+          <b>下沿</b>（青色）在上方开仓线以上持续 1 秒 → 卖 OKX、买 Bitget（方向 A）；
+          <b>上沿</b>（粉色）在下方开仓线以下持续 1 秒 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
+          带子越宽，交易成本越高；始终够不到开仓线的币，就是做不了的币。
         </div>
       </div>
     </div>
@@ -167,6 +235,7 @@
   <section id="funding">
     <div class="sub">在资金费率高的交易所做空、低的交易所做多，价格涨跌两边抵消，赚两边资金费的差。这一页只观察、不开仓。</div>
     <div class="tiles" id="fdTiles"></div>
+    <div class="card panel"><h2>近 3 天每天实收资金费差<span class="s">bps / 天，按各自方向 · 前 15 个品种 · 虚线是持有 7 天的回本线</span></h2><div id="fdChart"></div></div>
     <div class="card tablebox"><table>
       <thead><tr>
         <th>品种</th><th class="l">方向<span class="s">空高的、多低的</span></th>
@@ -346,42 +415,78 @@ function niceTicks(lo, hi, n = 4) {
   return out;
 }
 
+const C = { ink: "#e6edf7", ink2: "#8193ad", grid: "#18243a", axis: "#2a3a57", pos: "#0fa5c4", neg: "#f0457a", series: "#38bdf8", surface: "#0c1424" };
+let gid = 0;
+function tagSvg(x, y, text, color, side = "r") {
+  const w = text.length * 7 + 12;
+  const x0 = side === "r" ? x : x - w;
+  return `<g><rect x="${x0}" y="${y - 9}" width="${w}" height="18" rx="4" fill="${C.surface}" stroke="${color}" stroke-width="1"/>` +
+         `<text x="${x0 + w / 2}" y="${y + 4}" text-anchor="middle" style="fill:${color};font-weight:600">${text}</text></g>`;
+}
+
 function lineChart(el, opt) {
-  // opt: {xs, ys, band:[lo[],hi[]], refs:[y], spans:[[x0,x1]], height, yfmt, tipFn(i)}
-  const W = el.clientWidth || 800, H = opt.height || 220, padL = 52, padR = 12, padT = 10, padB = 24;
-  const xs = opt.xs;
+  // opt: {xs, ys, band:[lo[],hi[]], bandEdge:[色,色], refs:[{y,label,color}], spans:[{a,b,label}], area, lastTag, height, yfmt, tipFn(i)}
+  const W = el.clientWidth || 800, H = opt.height || 220, padL = 50, padR = opt.padR || 14, padT = 12, padB = 24;
+  const xs = opt.xs, id = ++gid;
   if (!xs.length) { el.innerHTML = `<div class="empty">${opt.empty || "还没有数据"}</div>`; return; }
+  const refs = (opt.refs || []).map(r => typeof r === "number" ? { y: r } : r);
   let lo = Math.min(...opt.ys), hi = Math.max(...opt.ys);
   if (opt.band) { lo = Math.min(lo, ...opt.band[0]); hi = Math.max(hi, ...opt.band[1]); }
-  (opt.refs || []).forEach(r => { lo = Math.min(lo, r); hi = Math.max(hi, r); });
+  refs.forEach(r => { lo = Math.min(lo, r.y); hi = Math.max(hi, r.y); });
   if (opt.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
   const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
   const x0 = xs[0], x1 = xs[xs.length - 1] === x0 ? x0 + 1 : xs[xs.length - 1];
   const X = v => padL + (v - x0) / (x1 - x0) * (W - padL - padR);
   const Y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
   const yt = niceTicks(lo, hi);
-  let g = "";
-  yt.forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="#303030"/>` +
+  const pts = arr => xs.map((x, i) => `${X(x).toFixed(1)},${Y(arr[i]).toFixed(1)}`);
+  let g = `<defs><linearGradient id="ap${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${C.pos}" stop-opacity=".45"/><stop offset="1" stop-color="${C.pos}" stop-opacity="0"/></linearGradient>` +
+          `<linearGradient id="an${id}" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stop-color="${C.neg}" stop-opacity=".45"/><stop offset="1" stop-color="${C.neg}" stop-opacity="0"/></linearGradient>` +
+          `<clipPath id="cu${id}"><rect x="0" y="0" width="${W}" height="${Math.max(0, Y(0))}"/></clipPath>` +
+          `<clipPath id="cd${id}"><rect x="0" y="${Y(0)}" width="${W}" height="${Math.max(0, H - Y(0))}"/></clipPath>` +
+          `<filter id="gl${id}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+  yt.forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/>` +
                        `<text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${(opt.yfmt || fmt)(v)}</text>`);
-  const nX = Math.max(2, Math.floor((W - padL) / 130));
+  const nX = Math.max(2, Math.floor((W - padL - padR) / 130));
   for (let k = 0; k <= nX; k++) {
     const v = x0 + (x1 - x0) * k / nX;
     g += `<text x="${X(v)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === nX ? "end" : "middle"}">${opt.xfmt ? opt.xfmt(v) : tm(v)}</text>`;
   }
-  (opt.spans || []).forEach(([a, b]) => {
-    const xa = X(Math.max(a, x0)), xb = X(Math.min(b, x1));
-    if (xb > xa) g += `<rect x="${xa}" y="${padT}" width="${Math.max(1, xb - xa)}" height="${H - padT - padB}" fill="rgba(239,239,239,.09)"/>`;
+  (opt.spans || []).forEach(sp => {
+    const xa = X(Math.max(sp.a, x0)), xb = X(Math.min(sp.b, x1));
+    if (xb <= xa) return;
+    g += `<rect x="${xa}" y="${padT}" width="${Math.max(2, xb - xa)}" height="${H - padT - padB}" fill="rgba(56,189,248,.07)" stroke="rgba(56,189,248,.35)" stroke-dasharray="3 3"/>`;
+    if (sp.label && xb - xa > 46) g += `<text x="${xa + 5}" y="${padT + 13}" style="fill:${C.series}">${sp.label}</text>`;
   });
-  if (opt.zero) g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="#474747"/>`;
-  (opt.refs || []).forEach(r => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(r)}" y2="${Y(r)}" stroke="#9c9c9c" stroke-dasharray="4 4"/>`);
+  if (opt.zero) g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="${C.axis}"/>`;
   if (opt.band) {
-    const up = xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.band[1][i]).toFixed(1)}`);
-    const dn = xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.band[0][i]).toFixed(1)}`).reverse();
-    g += `<polygon points="${up.join(" ")} ${dn.join(" ")}" fill="rgba(51,140,237,.25)"/>`;
+    g += `<polygon points="${pts(opt.band[1]).join(" ")} ${pts(opt.band[0]).reverse().join(" ")}" fill="rgba(56,189,248,.12)"/>`;
+    if (opt.bandEdge) {
+      g += `<polyline points="${pts(opt.band[0]).join(" ")}" fill="none" stroke="${opt.bandEdge[0]}" stroke-width="1.3" stroke-opacity=".9"/>`;
+      g += `<polyline points="${pts(opt.band[1]).join(" ")}" fill="none" stroke="${opt.bandEdge[1]}" stroke-width="1.3" stroke-opacity=".9"/>`;
+    }
   }
-  g += `<polyline points="${xs.map((x, i) => `${X(x).toFixed(1)},${Y(opt.ys[i]).toFixed(1)}`).join(" ")}" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round"/>`;
-  g += `<line class="cx" y1="${padT}" y2="${H - padB}" stroke="#efefef" visibility="hidden"/>`;
-  g += `<circle class="cd" r="4" fill="#338ced" stroke="#191919" stroke-width="2" visibility="hidden"/>`;
+  refs.forEach(r => {
+    const col = r.color || C.ink2;
+    g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(r.y)}" y2="${Y(r.y)}" stroke="${col}" stroke-width="1.2" stroke-dasharray="5 4"/>`;
+    if (r.label) g += tagSvg(W - padR + 4, Y(r.y), r.label, col);
+  });
+  const line = pts(opt.ys);
+  if (opt.area) {
+    const base = `${X(xs[xs.length - 1]).toFixed(1)},${Y(0).toFixed(1)} ${X(xs[0]).toFixed(1)},${Y(0).toFixed(1)}`;
+    g += `<polygon points="${line.join(" ")} ${base}" fill="url(#ap${id})" clip-path="url(#cu${id})"/>`;
+    g += `<polygon points="${line.join(" ")} ${base}" fill="url(#an${id})" clip-path="url(#cd${id})"/>`;
+  }
+  const lc = opt.color || C.ink;
+  g += `<polyline points="${line.join(" ")}" fill="none" stroke="${lc}" stroke-width="2" stroke-linejoin="round" filter="url(#gl${id})"/>`;
+  if (opt.lastTag) {
+    const n = xs.length - 1, lx = X(xs[n]), ly = Y(opt.ys[n]), tc = opt.lastTag.color || lc;
+    g += `<line x1="${lx}" x2="${W - padR}" y1="${ly}" y2="${ly}" stroke="${tc}" stroke-opacity=".5" stroke-dasharray="2 3"/>`;
+    g += `<circle cx="${lx}" cy="${ly}" r="9" fill="${tc}" class="glowdot"/><circle cx="${lx}" cy="${ly}" r="3.5" fill="${tc}" stroke="${C.surface}" stroke-width="1.5"/>`;
+    g += tagSvg(W - padR + 12, ly, opt.lastTag.text, tc);
+  }
+  g += `<line class="cx" y1="${padT}" y2="${H - padB}" stroke="${C.ink}" stroke-opacity=".5" visibility="hidden"/>`;
+  g += `<circle class="cd" r="4.5" fill="${lc}" stroke="${C.surface}" stroke-width="2" visibility="hidden"/>`;
   el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}<rect x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg>`;
   const svg = el.firstChild, cx = svg.querySelector(".cx"), cd = svg.querySelector(".cd");
   svg.onmousemove = e => {
@@ -397,7 +502,60 @@ function lineChart(el, opt) {
   svg.onmouseleave = () => { cx.setAttribute("visibility", "hidden"); cd.setAttribute("visibility", "hidden"); hideTip(); };
 }
 
+// 环形表盘：f 是 0～1
+function ringGauge(f, big, small, color) {
+  const R = 68, cx = 90, cy = 88, a0 = 135, sweep = 270;
+  const pt = a => [cx + R * Math.cos(a * Math.PI / 180), cy + R * Math.sin(a * Math.PI / 180)];
+  const arc = (from, to) => { const [x1, y1] = pt(from), [x2, y2] = pt(to); return `M${x1},${y1} A${R},${R} 0 ${to - from > 180 ? 1 : 0} 1 ${x2},${y2}`; };
+  let ticks = "";
+  for (let k = 0; k <= 27; k++) {
+    const a = (a0 + sweep * k / 27) * Math.PI / 180, r1 = R + 9, r2 = R + (k % 9 === 0 ? 15 : 12);
+    ticks += `<line x1="${cx + r1 * Math.cos(a)}" y1="${cy + r1 * Math.sin(a)}" x2="${cx + r2 * Math.cos(a)}" y2="${cy + r2 * Math.sin(a)}" stroke="${k / 27 <= f ? color : C.axis}" stroke-width="1.5"/>`;
+  }
+  const ff = Math.max(0.001, Math.min(1, f));
+  return `<svg width="180" height="170" viewBox="0 0 180 170" role="img" aria-label="${big} ${small}">
+    <defs><filter id="rg" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>
+    ${ticks}<path d="${arc(a0, a0 + sweep)}" fill="none" stroke="${C.axis}" stroke-width="8" stroke-linecap="round" opacity=".6"/>
+    <path d="${arc(a0, a0 + sweep * ff)}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" filter="url(#rg)"/>
+    <circle cx="${cx}" cy="${cy}" r="${R - 16}" fill="rgba(56,189,248,.05)" stroke="rgba(56,189,248,.15)"/>
+    <text x="${cx}" y="${cy + 2}" text-anchor="middle" style="fill:${C.ink};font-size:24px;font-weight:600">${big}</text>
+    <text x="${cx}" y="${cy + 22}" text-anchor="middle" style="font-size:11px;font-family:inherit">${small}</text></svg>`;
+}
+
+// 横向发散条形图（资金费差）
+function divBars(el, items, ref) {
+  const W = el.clientWidth || 800, rowH = 24, padL = 70, padR = 70, top0 = 22, H = items.length * rowH + 30 + top0;
+  if (!items.length) { el.innerHTML = `<div class="empty">正在拉取资金费历史…</div>`; return; }
+  const vals = items.map(d => d.v).concat([ref, 0]);
+  let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.05 || 1; lo -= pad; hi += pad;
+  const X = v => padL + (v - lo) / (hi - lo) * (W - padL - padR);
+  let g = "";
+  niceTicks(lo, hi, 6).forEach(v => g += `<line x1="${X(v)}" x2="${X(v)}" y1="${top0}" y2="${H - 22}" stroke="${C.grid}"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${fmt(v, 0)}</text>`);
+  g += `<line x1="${X(0)}" x2="${X(0)}" y1="${top0}" y2="${H - 22}" stroke="${C.axis}"/>`;
+  items.forEach((d, i) => {
+    const y = top0 + 8 + i * rowH, h = rowH - 8, xa = Math.min(X(0), X(d.v)), w = Math.max(2, Math.abs(X(d.v) - X(0)));
+    const col = d.v >= 0 ? C.pos : C.neg;
+    g += `<g class="hb" data-i="${i}"><rect x="0" y="${y - 3}" width="${W}" height="${rowH}" fill="transparent"/>` +
+         `<text x="${padL - 10}" y="${y + h / 2 + 4}" text-anchor="end" style="fill:${C.ink};font-weight:600">${esc(d.label)}</text>` +
+         `<rect x="${xa}" y="${y}" width="${w}" height="${h}" rx="4" fill="${col}" fill-opacity=".85"/>` +
+         `<text x="${d.v >= 0 ? xa + w + 6 : xa - 6}" y="${y + h / 2 + 4}" text-anchor="${d.v >= 0 ? "start" : "end"}" style="fill:${C.ink}">${fmt(d.v, 1, true)}</text></g>`;
+  });
+  g += `<line x1="${X(ref)}" x2="${X(ref)}" y1="4" y2="${H - 22}" stroke="#f5b83d" stroke-width="1.3" stroke-dasharray="5 4"/>` +
+       `<text x="${X(ref) + 5}" y="14" style="fill:#f5b83d">回本线 ${fmt(ref, 1)}（持有 7 天）</text>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}</svg>`;
+  el.querySelectorAll(".hb").forEach(n => {
+    n.onmousemove = e => showTip(items[+n.dataset.i].tip, e);
+    n.onmouseleave = hideTip;
+  });
+}
+
 // ------------------------------------------------------------ 总览
+const ico = p => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)">${p}</svg>`;
+const ICON = [ico('<path d="M2 12l4-4 3 3 5-6"/><path d="M10 5h4v4"/>'), ico('<circle cx="8" cy="8" r="6"/><path d="M8 4v4l3 2"/>'),
+              ico('<path d="M2 14h12"/><rect x="3" y="8" width="2" height="4"/><rect x="7" y="5" width="2" height="7"/><rect x="11" y="3" width="2" height="9"/>'),
+              ico('<rect x="2" y="4" width="12" height="9" rx="2"/><path d="M5 4V2.5h6V4"/>'), ico('<circle cx="5" cy="8" r="2.5"/><circle cx="11" cy="8" r="2.5"/>')];
+const pillCls = st => st.startsWith("持仓") ? "hold" : st === "空仓" ? "idle" : st.startsWith("不做") ? "off" :
+  /中断|延迟|异常|熔断|等待/.test(st) ? "bad" : "";
 function renderOverview() {
   if (!S) return;
   const m = S.summary;
@@ -411,11 +569,14 @@ function renderOverview() {
     ["当前持仓", `${m.open_positions}`, `浮动 ${fmt(m.unrealized, 2, true)} USD`, ""],
     ["有交易的品种", `${m.active_syms} / ${S.rows.length}`, "过去 24 小时", ""],
   ];
-  $("ovTiles").innerHTML = T.map(([k, v, n, c]) => `<div class="card tile"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const acc = ["var(--series)", "#9864ff", "var(--pos)", "#f5b83d", "#8193ad"];
+  $("ovTiles").innerHTML = T.map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${acc[i]}"><div class="k">${ICON[i] || ""}${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
 
   const eq = S.equity;
+  const last = eq.length ? eq[eq.length - 1][1] : 0;
   lineChart($("equity"), {
-    xs: eq.map(p => p[0]), ys: eq.map(p => p[1]), height: 200, zero: true,
+    xs: eq.map(p => p[0]), ys: eq.map(p => p[1]), height: 220, zero: true, area: true, padR: 78,
+    color: last >= 0 ? C.pos : C.neg, lastTag: eq.length ? { text: fmt(last, 2, true), color: last >= 0 ? C.pos : C.neg } : null,
     xfmt: v => (eq.length && eq[eq.length - 1][0] - eq[0][0] > 86400e3 ? dtm(v) : tm(v)), empty: "还没有平仓的模拟交易。预热结束、价差触发阈值后会出现。",
     yfmt: v => fmt(v, Math.abs(v) < 10 ? 2 : 0),
     tipFn: i => `${dtm(eq[i][0])}<br>累计净收益 <b class="${cls(eq[i][1])}">${fmt(eq[i][1], 2, true)}</b> USD<br><span class="muted">第 ${i + 1} 笔平仓</span>`,
@@ -425,7 +586,7 @@ function renderOverview() {
   $("ovBody").innerHTML = rows.map(r => {
     const idle = r.d_cycles === 0 && !r.holding;
     const pill = r.holding ? `<span class="pill hold">${esc(r.status)} · ${dur(r.pos_age_s)} · ${fmt(r.pos_size, 0)} USD</span>`
-               : `<span class="pill ${r.status.startsWith("不做") ? "off" : ""}">${esc(r.status)}</span>`;
+               : `<span class="pill ${pillCls(r.status)}">${esc(r.status)}</span>`;
     return `<tr class="click ${idle ? "idle" : ""}" data-sym="${r.symbol}">
       <td class="sym">${r.symbol}</td><td class="l">${pill}</td>
       <td><span class="${cls(r.d_net_bps)}">${isNum(r.d_net_bps) ? fmt(r.d_net_bps, 1, true) + " bps" : "—"}</span><span class="s">${r.d_cycles ? fmt(r.d_net, 2, true) : "—"}</span></td>
@@ -457,9 +618,12 @@ async function refreshTrades() {
 function renderSymList() {
   if (!S) return;
   if (!selSym || !S.rows.find(r => r.symbol === selSym)) selSym = S.rows[0] && S.rows[0].symbol;
-  $("symList").innerHTML = S.rows.map(r => `<button class="${r.symbol === selSym ? "on" : ""}" data-sym="${r.symbol}">
-      <span><b>${r.symbol}</b>${r.holding ? ' <span class="pill hold" style="padding:0 6px">持仓</span>' : ""}</span>
-      <span class="r">${isNum(r.dev) ? fmt(r.dev, 1, true) + " bps" : "—"}</span></button>`).join("");
+  $("symList").innerHTML = `<div class="hd"><span>品种 ${S.rows.length}</span><span>偏离 bps</span></div>` + S.rows.map(r => {
+    const dc = r.holding ? "var(--series)" : pillCls(r.status) === "bad" ? "var(--warn)" : r.status === "空仓" ? "var(--pos)" : "var(--axis)";
+    return `<button class="${r.symbol === selSym ? "on" : ""}" data-sym="${r.symbol}" title="${esc(r.status)}">
+      <span class="nm"><span class="coin">${esc(r.symbol[0])}</span>${esc(r.symbol)}<span class="dot" style="background:${dc};margin:0;width:6px;height:6px"></span></span>
+      <span class="r ${cls(r.dev)}">${isNum(r.dev) ? fmt(r.dev, 1, true) : "—"}</span></button>`;
+  }).join("");
   document.querySelectorAll("#symList button").forEach(b => b.onclick = () => { selSym = b.dataset.sym; renderSymList(); refreshSpread(); });
 }
 
@@ -468,30 +632,65 @@ async function refreshSpread() {
   if (!selSym) return;
   const h = await api("/api/spread?sym=" + encodeURIComponent(selSym));
   const P = h.points, E = h.entry_bps, row = S.rows.find(r => r.symbol === selSym) || {};
-  $("spTitle").innerHTML = `${selSym} <span class="s">OKX 相对 Bitget 价差，减去均值（bps）· 最近 ${dur(P.length ? (P[P.length - 1][0] - P[0][0]) / 1000 : 0)} · ${esc(row.status || "")}</span>`;
-  const spans = h.trades.map(t => [t.t_open, t.t_close || Date.now()]);
+  const pc = pillCls(row.status || "");
+  const eA = row.edgeA, eB = row.edgeB;
+  $("spHead").innerHTML = `<span class="coin">${esc(selSym[0])}</span>
+    <div class="nm">${esc(selSym)}<small>OKX 相对 Bitget</small></div>
+    <div class="big ${cls(row.basis)}">${fmt(row.basis, 2, true)}<small>当前价差 bps · 均值 ${fmt(row.mu, 2, true)}</small></div>
+    <div class="big" style="font-size:22px">${fmt(row.dev, 2, true)}<small>偏离均值 bps</small></div>
+    <div class="chips"><span class="pill ${pc}">${esc(row.status || "—")}</span>
+      <span class="chip a">A 预期净利 <b class="${cls(eA)}">${fmt(eA, 1, true)}</b></span>
+      <span class="chip b">B 预期净利 <b class="${cls(eB)}">${fmt(eB, 1, true)}</b></span>
+      <span class="chip">开仓线 <b>${E === null ? "不做" : fmt(E, 0)}</b></span></div>`;
+  $("spSub").textContent = `最近 ${dur(P.length ? (P[P.length - 1][0] - P[0][0]) / 1000 : 0)} · 每秒一个点`;
+  const spans = h.trades.map(t => ({ a: t.t_open, b: t.t_close || Date.now(),
+    label: (t.dir === "A" ? "持仓 A" : "持仓 B") + (isNum(t.net_usd) ? ` ${fmt(t.net_usd, 2, true)}` : " 未平") }));
+  const lastDev = P.length ? P[P.length - 1][1] : null;
   lineChart($("spChart"), {
-    xs: P.map(p => p[0]), ys: P.map(p => p[1]), band: [P.map(p => p[2]), P.map(p => -p[3])],
-    refs: E === null ? [] : [E, -E], spans, height: 320, zero: true, yfmt: v => fmt(v, 0),
+    xs: P.map(p => p[0]), ys: P.map(p => p[1]), band: [P.map(p => p[2]), P.map(p => -p[3])], bandEdge: [C.pos, C.neg],
+    refs: E === null ? [] : [{ y: E, label: `A 开仓 +${fmt(E, 0)}`, color: C.pos }, { y: -E, label: `B 开仓 ${MINUS}${fmt(E, 0)}`, color: C.neg }],
+    spans, height: 420, zero: true, yfmt: v => fmt(v, 0), padR: 96,
+    lastTag: isNum(lastDev) ? { text: fmt(lastDev, 1, true), color: C.ink } : null,
     empty: "等待行情……",
     tipFn: i => {
       const p = P[i], t = h.trades.find(t => p[0] >= t.t_open && p[0] <= (t.t_close || Infinity));
-      return `${tm(p[0])}<br>偏离均值 <b>${fmt(p[1], 1, true)}</b> bps<br>方向 A 预期净利 ${fmt(p[2], 1, true)} · 方向 B ${fmt(p[3], 1, true)}` +
+      return `${tm(p[0])}<br>偏离均值 <b>${fmt(p[1], 1, true)}</b> bps<br><span style="color:${C.pos}">■</span> A 预期净利 ${fmt(p[2], 1, true)}<br><span style="color:${C.neg}">■</span> B 预期净利 ${fmt(p[3], 1, true)}` +
         (t ? `<br><span class="muted">持仓 ${t.dir === "A" ? "A 空OKX多Bitget" : "B 空Bitget多OKX"}${isNum(t.net_usd) ? ` · 净 ${fmt(t.net_usd, 2, true)} USD` : " · 未平仓"}</span>` : "");
     },
   });
   const pct = v => isNum(v) ? fmt(v * 100, 4, true) + "%" : "—";
+  $("spStats").innerHTML = [
+    ["方向 A 开仓线", E === null ? "不做" : "+" + fmt(E, 0) + " bps", C.pos],
+    ["方向 B 开仓线", E === null ? "不做" : MINUS + fmt(E, 0) + " bps", C.neg],
+    ["往返手续费", fmt(h.fee_rt, 1) + " bps", C.ink2],
+    ["平仓成本", fmt(row.exit_cost, 1) + " bps", C.ink2],
+    ["24h 循环 · 净", `${row.d_cycles ?? 0} · <span class="${cls(row.d_net)}">${fmt(row.d_net, 2, true)}</span>`, C.series],
+  ].map(([k, v, c]) => `<div><div class="k"><i style="background:${c}"></i>${k}</div><div class="v">${v}</div></div>`).join("");
+
+  // 表盘：最好的方向离开仓线还差多少
+  if (E !== null && isNum(eA) && isNum(eB)) {
+    const best = Math.max(eA, eB), lo = -(h.fee_rt + 20), f = (best - lo) / (E - lo);
+    const gap = E - best, dirB = eB > eA;
+    $("spGauge").innerHTML = ringGauge(f, gap <= 0 ? "可开仓" : fmt(gap, 1), gap <= 0 ? `方向 ${dirB ? "B" : "A"} 达标` : `还差 bps · ${dirB ? "B" : "A"} 最近`,
+      gap <= 0 ? C.pos : f > 0.7 ? "#f5b83d" : C.series);
+    const bar = (lab, v, col) => {
+      const fr = Math.max(0, Math.min(1, (v - lo) / (E + 10 - lo))), mk = (E - lo) / (E + 10 - lo);
+      return `<div class="bar"><div class="lab"><span>${lab}</span><b class="${cls(v)}">${fmt(v, 1, true)} / ${fmt(E, 0)}</b></div>
+        <div class="track"><div class="fill" style="width:${fr * 100}%;background:linear-gradient(90deg, transparent, ${col});box-shadow:0 0 8px ${col}"></div><div class="mark" style="left:${mk * 100}%"></div></div></div>`;
+    };
+    $("spBars").innerHTML = bar("方向 A 空OKX 多Bitget", eA, C.pos) + bar("方向 B 空Bitget 多OKX", eB, C.neg);
+  } else {
+    $("spGauge").innerHTML = ringGauge(0, "—", E === null ? "回测判定不做" : "等待行情", C.axis);
+    $("spBars").innerHTML = "";
+  }
   const K = [
     ["OKX 买一 / 卖一", row.okx ? `${px(row.okx[0])} / ${px(row.okx[1])}` : "—"],
     ["Bitget 买一 / 卖一", row.bitget ? `${px(row.bitget[0])} / ${px(row.bitget[1])}` : "—"],
-    ["价差 / 均值", `${fmt(row.basis, 2, true)} / ${fmt(row.mu, 2, true)} bps`],
-    ["方向 A 预期净利 / 阈值", E === null || !isNum(row.edgeA) ? "—" : `${fmt(row.edgeA, 1, true)} / ${fmt(E, 0)} bps`],
-    ["方向 B 预期净利 / 阈值", E === null || !isNum(row.edgeB) ? "—" : `${fmt(row.edgeB, 1, true)} / ${fmt(E, 0)} bps`],
-    ["往返手续费 · 平仓成本", `${fmt(h.fee_rt, 1)} · ${fmt(row.exit_cost, 1)} bps`],
-    ["资金费 OKX / Bitget", `${pct(row.funding_okx)} / ${pct(row.funding_bitget)}`],
-    ["24h 循环 · 净收益", `${row.d_cycles ?? 0} · ${fmt(row.d_net, 2, true)} USD`],
+    ["价差 / 均值", `${fmt(row.basis, 2, true)} / ${fmt(row.mu, 2, true)}`],
+    ["资金费 OKX", pct(row.funding_okx)], ["资金费 Bitget", pct(row.funding_bitget)],
+    ["入场阈值来源", esc(h.entry_src || "—")],
   ];
-  $("spKv").innerHTML = K.map(([k, v]) => `<div><span class="k">${k}</span>${v}</div>`).join("");
+  $("spKv").innerHTML = K.map(([k, v]) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
 }
 
 // ------------------------------------------------------------ 回测
@@ -506,7 +705,13 @@ async function refreshFunding() {
     ["最高预估年化（候选）", best ? fmt(best.apr_pct, 1, true) + "%" : "—", best ? `${best.symbol} · ${best.direction}` : "暂时没有", best ? "pos" : "muted"],
     ["历史结算记录", F.updated ? dtm(F.updated) : "正在拉取…", "每 30 分钟更新一次", ""],
     ["计算口径", `${F.leverage} 倍杠杆`, `往返手续费 ${fmt(F.fee_rt, 0)} bps · 每腿 ${fmt(F.notional, 0)} USD`, ""],
-  ].map(([k, v, n, c]) => `<div class="card tile"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--pos)", "#9864ff", "var(--series)", "#8193ad"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const top = rows.filter(r => isNum(r.d3)).sort((a, b) => b.d3 - a.d3).slice(0, 15);
+  const costs = rows.map(r => r.cost_bps).filter(isNum).sort((a, b) => a - b);
+  const ref = costs.length ? costs[costs.length >> 1] / 7 : 3;
+  divBars($("fdChart"), top.map(r => ({ label: r.symbol, v: r.d3,
+    tip: `<b>${esc(r.symbol)}</b> ${esc(r.direction || "")}<br>近 24h ${fmt(r.d1, 1, true)} · 近 3 天 ${fmt(r.d3, 1, true)} · 近 7 天 ${fmt(r.d7, 1, true)} bps/天` +
+         `<br>稳定 ${r.stable ? r.stable[0] + "/" + r.stable[1] : "—"} 天 · 进出成本 ${fmt(r.cost_bps, 1)} bps<br>预估年化 ${isNum(r.apr_pct) ? fmt(r.apr_pct, 1, true) + "%" : "—"}` })), ref);
   const side = x => x ? `${fmt(x.rate_bps, 2)} · ${fmt(x.interval_h, 0)}h → <b class="${cls(x.daily_bps)}">${fmt(x.daily_bps, 1)}</b>` : "—";
   const d = v => `<td class="${cls(v)}">${fmt(v, 1, true)}</td>`;
   $("fdBody").innerHTML = rows.map(r => {
@@ -633,7 +838,7 @@ async function tick() {
     S = s;
     $("demoBanner").style.display = s.mode === "demo" ? "block" : "none";
     const m = s.summary;
-    $("hdr").innerHTML = `<span><span class="dot" style="background:var(--pos)"></span>运行中 ${tm(s.now)}</span>` +
+    $("hdr").innerHTML = `<span><span class="dot live"></span>实时 ${tm(s.now)}</span>` +
       `<span>24h <b class="${cls(m.d_net)}">${fmt(m.d_net, 2, true)}</b> USD</span><span>持仓 ${m.open_positions}</span>`;
     if (tab === "overview") renderOverview();
   } catch (e) {
@@ -652,7 +857,7 @@ async function loop() {
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); });
 </script>
 </body>
 </html>
