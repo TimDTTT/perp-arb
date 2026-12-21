@@ -88,7 +88,8 @@ def ranking(raw, now_ms, min_volume_usd=1e6, top=15):
                          receive=("做多收钱" if r["rate"] < 0 else "做空收钱" if r["rate"] > 0 else "—")))
     pos = sorted([r for r in rows if r["rate"] > 0], key=lambda r: -r["daily_pct"])[:top]
     neg = sorted([r for r in rows if r["rate"] < 0], key=lambda r: r["daily_pct"])[:top]
-    return dict(positive=pos, negative=neg, n_all=len(raw), n_liquid=len(rows))
+    rows.sort(key=lambda r: -r["daily_pct"])
+    return dict(positive=pos, negative=neg, all=rows, n_all=len(raw), n_liquid=len(rows))
 
 
 # ---------------------------------------------------------------- 规律统计

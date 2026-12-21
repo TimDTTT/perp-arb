@@ -54,7 +54,9 @@
   .panel { padding: 14px 16px; margin-bottom: 14px; }
   .panel h2, .ttl { font-size: 13.5px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; color: #cfe6ff; }
   .panel h2::before, .ttl::before { content: ""; width: 3px; height: 13px; border-radius: 2px; background: linear-gradient(var(--series), var(--pos)); box-shadow: 0 0 8px var(--glow); }
-  .panel h2 .s { color: var(--ink-2); font-weight: 400; font-size: 12px; }
+  .tablebox h2 { font-size: 13.5px; font-weight: 600; margin: 0 0 8px; color: #cfe6ff; }
+  .tablebox h2 .s { margin-left: 8px; }
+  .panel h2 .s, .tablebox h2 .s { color: var(--ink-2); font-weight: 400; font-size: 12px; }
   .tablebox { overflow-x: auto; margin-bottom: 14px; }
   table { width: 100%; border-collapse: collapse; }
   th { text-align: right; font-weight: 500; color: var(--ink-2); font-size: 12px; padding: 10px 12px; background: rgba(6,11,20,.35);
@@ -158,6 +160,9 @@
   .mini td, .mini th { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; font-family: var(--mono); }
   .mini th { color: var(--ink-2); font-weight: 400; font-family: inherit; }
   .mini td:first-child, .mini th:first-child { text-align: left; font-family: inherit; color: var(--ink-2); }
+  #bgHead th[data-k] { cursor: pointer; user-select: none; }
+  #bgHead th[data-k]:hover { color: var(--ink); }
+  #bgHead th.sorted { color: var(--series); }
   .legend2 { display: flex; gap: 16px; font-size: 12px; color: var(--ink-2); margin: 2px 0 6px; }
   .legend2 i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 </style>
@@ -282,9 +287,9 @@
       <div class="legend2"><span><i style="background:var(--pos)"></i>正费率极端（做多的付钱给做空）</span><span><i style="background:var(--neg)"></i>负费率极端（做空的付钱给做多）</span></div>
       <div id="bgPath"></div></div>
     <div class="card panel"><h2>当前资金费排名<span class="s">折算成每天 %，正的前 10 和负的前 10 · 只算 24h 成交额够大的合约</span></h2><div id="bgBars"></div></div>
-    <div class="card tablebox"><table>
-      <thead><tr><th>品种</th><th>每期费率</th><th>周期</th><th>折算每天</th><th>年化</th><th class="l">谁收钱</th>
-        <th>下次结算</th><th>24h 涨跌</th><th>24h 成交额</th><th>持仓量</th></tr></thead>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">全部合约资金费<span class="s" id="bgCount">点表头可以按高低排序，再点一次反过来</span></h2><table>
+      <thead id="bgHead"><tr><th data-k="symbol">品种</th><th data-k="rate_pct">每期费率</th><th data-k="interval_h">周期</th><th data-k="daily_pct">折算每天</th><th data-k="apr_pct">年化</th><th class="l">谁收钱</th>
+        <th data-k="next_ms">下次结算</th><th data-k="change24h">24h 涨跌</th><th data-k="volume_usd">24h 成交额</th><th data-k="oi_usd">持仓量</th></tr></thead>
       <tbody id="bgBody"></tbody></table></div>
     <div class="card tablebox"><h2 style="padding:12px 14px 0">最近的极端结算<span class="s">最近 20 次 · 价格变化相对结算时刻，bps</span></h2><table>
       <thead><tr><th>品种</th><th>结算时间</th><th>当期费率</th><th>结算前 1h<span class="s">涨跌 bps</span></th><th>结算后 1h</th><th>结算后 4h</th><th>结算后 24h</th></tr></thead>
@@ -817,6 +822,32 @@ function bgBucket(b, sign, fee) {
       ${g ? `<tr><td>抢资金费<span class="s">前 1h 开${sign > 0 ? "空" : "多"}、后 1h 平，含资金费、扣 ${fmt(fee, 0)} bps 手续费</span></td><td class="${cls(g.mean)}">${fmt(g.mean, 1, true)}</td><td class="${cls(g.median)}">${fmt(g.median, 1, true)}</td><td>赚钱 ${fmt(g.win * 100, 0)}%</td><td>${g.n}</td></tr>` : ""}
     </tbody></table></div>`;
 }
+// 全部合约表：点表头排序（数字默认从高到低，品种默认 A→Z；再点一次反过来）
+let bgSort = { k: "daily_pct", dir: -1 };
+document.querySelectorAll("#bgHead th[data-k]").forEach(th => th.onclick = () => {
+  const k = th.dataset.k;
+  bgSort = bgSort.k === k ? { k, dir: -bgSort.dir } : { k, dir: k === "symbol" || k === "next_ms" ? 1 : -1 };
+  renderBgTable();
+});
+function renderBgTable() {
+  if (!BG) return;
+  const { k, dir } = bgSort, rows = (BG.ranking.all || BG.ranking.positive.concat(BG.ranking.negative)).slice();
+  rows.sort((a, b) => k === "symbol" ? dir * a.symbol.localeCompare(b.symbol) : dir * ((a[k] ?? 0) - (b[k] ?? 0)) || a.symbol.localeCompare(b.symbol));
+  document.querySelectorAll("#bgHead th[data-k]").forEach(th => {
+    const on = th.dataset.k === k;
+    th.classList.toggle("sorted", on);
+    th.dataset.label = th.dataset.label || th.textContent;
+    th.textContent = th.dataset.label + (on ? (dir > 0 ? " ▲" : " ▼") : "");
+  });
+  $("bgCount").textContent = `共 ${rows.length} 个合约（24h 成交额够大的）· 点表头可以按高低排序，再点一次反过来`;
+  const mins = ms => { const m = Math.max(0, Math.round((ms - BG.now) / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m} 分钟`; };
+  $("bgBody").innerHTML = rows.map(r => `<tr>
+      <td><span class="sym">${esc(r.symbol)}</span></td><td class="${cls(r.rate)}">${fmt(r.rate_pct, 4, true)}%</td><td>${r.interval_h}h</td>
+      <td class="${cls(r.rate)}"><b>${fmt(r.daily_pct, 3, true)}%</b></td><td class="${cls(r.rate)}">${fmt(r.apr_pct, 0, true)}%</td>
+      <td class="l">${r.receive}</td><td>${tm(r.next_ms).slice(0, 5)} <span class="muted">· ${mins(r.next_ms)}后</span></td>
+      <td class="${cls(r.change24h)}">${fmt(r.change24h * 100, 1, true)}%</td><td>${bigNum(r.volume_usd)}</td><td>${bigNum(r.oi_usd)}</td></tr>`).join("")
+    || `<tr><td colspan="10" class="empty">正在拉取…</td></tr>`;
+}
 async function refreshBitget(force) {
   if (!force && Date.now() - bgLast < 15000 && BG) return;
   bgLast = Date.now();
@@ -838,13 +869,7 @@ async function refreshBitget(force) {
     tip: `<b>${esc(r.symbol)}</b> 每期 ${fmt(r.rate_pct, 4, true)}%（${r.interval_h} 小时一结）<br>折算每天 ${fmt(r.daily_pct, 3, true)}% · 年化 ${fmt(r.apr_pct, 0, true)}%<br>${r.receive} · 下次结算 ${tm(r.next_ms)}<br>24h 涨跌 ${fmt(r.change24h * 100, 1, true)}% · 成交额 ${bigNum(r.volume_usd)}` })),
     null, { vfmt: v => fmt(v, 2, true) + "%", tfmt: v => fmt(v, 1) + "%" });
   if (!items.length) $("bgBars").innerHTML = `<div class="empty">${BG.error ? "拉取失败：" + esc(BG.error) : "正在拉取 Bitget 资金费率…"}</div>`;
-  const mins = ms => { const m = Math.max(0, Math.round((ms - BG.now) / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m} 分钟`; };
-  $("bgBody").innerHTML = R.positive.concat(R.negative).map(r => `<tr>
-      <td><span class="sym">${esc(r.symbol)}</span></td><td class="${cls(r.rate)}">${fmt(r.rate_pct, 4, true)}%</td><td>${r.interval_h}h</td>
-      <td class="${cls(r.rate)}"><b>${fmt(r.daily_pct, 3, true)}%</b></td><td class="${cls(r.rate)}">${fmt(r.apr_pct, 0, true)}%</td>
-      <td class="l">${r.receive}</td><td>${tm(r.next_ms).slice(0, 5)} <span class="muted">· ${mins(r.next_ms)}后</span></td>
-      <td class="${cls(r.change24h)}">${fmt(r.change24h * 100, 1, true)}%</td><td>${bigNum(r.volume_usd)}</td><td>${bigNum(r.oi_usd)}</td></tr>`).join("")
-    || `<tr><td colspan="10" class="empty">正在拉取…</td></tr>`;
+  renderBgTable();
   const e = v => `<td class="${cls(v)}">${isNum(v) ? fmt(v, 0, true) : "—"}</td>`;
   $("bgEv").innerHTML = (st ? st.recent.slice(0, 20) : []).map(r => `<tr><td><span class="sym">${esc(r.symbol)}</span></td><td>${dtm(r.t)}</td>
       <td class="${cls(r.rate_pct)}">${fmt(r.rate_pct, 3, true)}%</td>${e(r.pre1h)}${e(r.post1h)}${e(r.post4h)}${e(r.post24h)}</tr>`).join("")
