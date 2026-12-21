@@ -25,6 +25,7 @@ import time
 from aiohttp import web
 
 import alerts
+import bitget_funding
 import collector
 import funding_diff
 from engine import DemoFeed, Engine
@@ -51,6 +52,7 @@ class App:
         self.msg_rate = {}
         self.volumes = {}
         self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
+        self.bg = dict(raw=[], raw_t=None, study=None, study_t=None, error=None, hist={})  # Bitget 资金费页面
         self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
                                       os.path.join(self.data_dir, "alerts_state.json"))
 
@@ -83,7 +85,8 @@ class App:
         self.tasks = [asyncio.create_task(t) for t in tasks] + [
             asyncio.create_task(self.engine.run()),
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
-            asyncio.create_task(self._funding_history_loop())]
+            asyncio.create_task(self._funding_history_loop()),
+            asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -119,6 +122,71 @@ class App:
             self.fhist_t = int(time.time() * 1000)
             log.info("资金费历史已更新：%d 个品种", len(self.fhist))
             await asyncio.sleep(every_s)
+
+    async def _bitget_ranking_loop(self, every_s=300):
+        """每 5 分钟拉一次 Bitget 全部合约的当前资金费率。"""
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                if self.args.demo:
+                    self.bg["raw"], self.bg["hist"] = bitget_funding.demo(int(time.time() * 1000))
+                else:
+                    self.bg["raw"] = await loop.run_in_executor(None, bitget_funding.fetch_ranking_raw)
+                self.bg["raw_t"], self.bg["error"] = int(time.time() * 1000), None
+            except Exception as ex:                     # 拉不到就保留上一次的结果
+                self.bg["error"] = f"{type(ex).__name__}: {ex}"
+                log.warning("Bitget 资金费排名拉取失败：%s", ex)
+            await asyncio.sleep(every_s)
+
+    async def _bitget_study_loop(self, every_s=6 * 3600):
+        """每 6 小时：对资金费最极端的币（和成交最大的币）拉历史结算 + 1 小时 K 线，重新统计规律。"""
+        loop = asyncio.get_running_loop()
+        path = os.path.join(self.data_dir, "bitget_study.json")
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+            self.bg["study"], self.bg["study_t"] = saved["study"], saved["t"]
+        except (OSError, ValueError, KeyError):
+            pass
+        await asyncio.sleep(5)
+        while True:
+            try:
+                for _ in range(60):                     # 等排名先拉到
+                    if self.bg["raw"]:
+                        break
+                    await asyncio.sleep(5)
+                bc = self.cfg.get("bitget_funding", {})
+                liquid = [r for r in self.bg["raw"] if r["volume_usd"] >= bc.get("min_volume_usd", 1e6)]
+                pick = [r["symbol"] for r in sorted(liquid, key=lambda r: -abs(r["rate"] / (r["interval_h"] or 8)))[:40]]
+                pick += [r["symbol"] for r in sorted(liquid, key=lambda r: -r["volume_usd"])[:20]]
+                if not self.args.demo:
+                    for sym in dict.fromkeys(pick):
+                        try:
+                            self.bg["hist"][sym] = await loop.run_in_executor(None, bitget_funding.fetch_history, sym)
+                        except Exception as ex:
+                            log.debug("Bitget %s 历史拉取失败：%s", sym, ex)
+                        await asyncio.sleep(0.25)
+                st = bitget_funding.study(self.bg["hist"], bc.get("threshold_pct", 0.1) / 100,
+                                          bc.get("taker_rt_bps", 12.0))
+                self.bg["study"], self.bg["study_t"] = st, int(time.time() * 1000)
+                if not self.args.demo:
+                    tmp = path + ".tmp"
+                    with open(tmp, "w") as f:
+                        json.dump(dict(study=st, t=self.bg["study_t"]), f)
+                    os.replace(tmp, path)
+                log.info("Bitget 资金费规律已更新：%d 个币，正 %d 次 / 负 %d 次", st["symbols"],
+                         st["positive"]["n"], st["negative"]["n"])
+            except Exception as ex:
+                log.exception("Bitget 资金费规律统计失败：%s", ex)
+            await asyncio.sleep(every_s)
+
+    async def api_bitget(self, req):
+        bc = self.cfg.get("bitget_funding", {})
+        now = int(time.time() * 1000)
+        rk = bitget_funding.ranking(self.bg["raw"], now, bc.get("min_volume_usd", 1e6), bc.get("top", 15))
+        return web.json_response(dict(ranking=rk, ranking_t=self.bg["raw_t"], study=self.bg["study"],
+                                      study_t=self.bg["study_t"], error=self.bg["error"], now=now,
+                                      mode="demo" if self.args.demo else "live"))
 
     # ------------------------------------------------------------ API
     def funding_rows(self):
@@ -267,6 +335,7 @@ DEFAULTS = {
                  "max_funding_pay_bps": 10, "stop_cooldown_min": 30, "max_open_positions": 15,
                  "min_trades_half": 5},
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
+    "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 
@@ -370,6 +439,7 @@ def main():
         web.get("/api/trades", a.api_trades),
         web.get("/api/system", a.api_system),
         web.get("/api/funding", a.api_funding),
+        web.get("/api/bitget", a.api_bitget),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),

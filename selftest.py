@@ -664,6 +664,49 @@ def test_alerts():
     print("微信提醒测试 OK：候选、冷却、连接断开恢复、每日汇总")
 
 
+def test_bitget_funding():
+    import bitget_funding as bf
+    H = bf.H
+    # 排名：按每天折算排序，成交额太小的剔除，1 小时一结的费率折算更大
+    raw = [dict(symbol="A", rate=0.001, interval_h=8, last=1, change24h=0, volume_usd=5e6, oi_usd=1),
+           dict(symbol="B", rate=0.0005, interval_h=1, last=1, change24h=0, volume_usd=5e6, oi_usd=1),
+           dict(symbol="C", rate=-0.002, interval_h=4, last=1, change24h=0, volume_usd=5e6, oi_usd=1),
+           dict(symbol="D", rate=0.05, interval_h=8, last=1, change24h=0, volume_usd=1e5, oi_usd=1)]
+    rk = bf.ranking(raw, 10 * H + 5, min_volume_usd=1e6)
+    assert [r["symbol"] for r in rk["positive"]] == ["B", "A"], rk
+    assert rk["negative"][0]["symbol"] == "C" and rk["negative"][0]["receive"] == "做多收钱"
+    assert abs(rk["positive"][0]["daily_pct"] - 1.2) < 1e-9 and rk["positive"][1]["next_ms"] == 16 * H
+    # 规律：构造"负费率结算后 4 小时必涨 1%、正费率结算后必跌 1%"的数据，统计应该能认出来
+    t_end = 2000 * H
+    candles, funding, p = [], [], 100.0
+    bump = {}
+    for k in range(40):
+        t = t_end - 900 * H + k * 20 * H
+        sign = -1 if k % 2 == 0 else 1
+        funding.append((t, sign * 0.002))
+        for j in range(1, 16):
+            bump[t + j * H] = -sign * (0.01 if j >= 4 else 0.0025 * j)
+    for k in range(1000):
+        t = t_end - 1000 * H + k * H
+        po = 100 * (1 + bump.get(t, 0)); pc = 100 * (1 + bump.get(t + H, 0))
+        candles.append((t, po, pc))
+    st = bf.study({"X": (funding, candles)}, threshold=0.001, fee_bps=12)
+    neg, pos = st["negative"], st["positive"]
+    assert neg["n"] == 20 and pos["n"] == 20
+    assert neg["post4h"]["mean"] > 90 and neg["post4h"]["up"] == 1.0
+    assert pos["post4h"]["mean"] < -90 and pos["post4h"]["up"] == 0.0
+    assert neg["verdict"]["dir"] is None, "样本 < 30 不该下结论"
+    st2 = bf.study({"X": (funding, candles), "Y": (funding, candles)}, threshold=0.001, fee_bps=12)
+    assert st2["negative"]["verdict"]["dir"] == "多" and st2["positive"]["verdict"]["dir"] == "空"
+    # 抢资金费：负费率前 1h 开多、后 1h 平 = 涨 25 bps + 收 20 bps − 12 bps 手续费
+    assert abs(st2["negative"]["grab"]["mean"] - 33) < 0.5, st2["negative"]["grab"]
+    # 低于阈值的结算不计入
+    assert bf.study({"X": (funding, candles)}, threshold=0.003)["negative"]["n"] == 0
+    raw, hist = bf.demo(t_end)
+    assert raw and hist and bf.study(hist)["positive"]["n"] > 0
+    print("ok  Bitget 资金费排名和规律统计")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -685,4 +728,5 @@ if __name__ == "__main__":
     test_heartbeat_and_watchdog()
     test_funding_diff()
     test_alerts()
+    test_bitget_funding()
     print("全部通过")

@@ -87,5 +87,11 @@
     "conn_down_min": 5,
     "early_diff_bps": 30,
     "cooldown_h": 12
+  },
+  "bitget_funding": {
+    "min_volume_usd": 1000000,
+    "top": 15,
+    "threshold_pct": 0.1,
+    "taker_rt_bps": 12
   }
 }

@@ -148,6 +148,18 @@
   textarea { min-height: 70px; resize: vertical; }
   .msg { font-size: 13px; }
   .empty { color: var(--ink-2); padding: 30px; text-align: center; font-family: inherit; }
+  .bgcols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .bgcols > .card { margin: 0; }
+  @media (max-width: 900px) { .bgcols { grid-template-columns: 1fr; } }
+  .verdict { border-radius: 9px; padding: 10px 12px; margin: 4px 0 12px; line-height: 1.7; font-size: 13px;
+             background: rgba(56,189,248,.06); border: 1px solid var(--line); }
+  .verdict b { font-size: 15px; }
+  .mini { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .mini td, .mini th { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; font-family: var(--mono); }
+  .mini th { color: var(--ink-2); font-weight: 400; font-family: inherit; }
+  .mini td:first-child, .mini th:first-child { text-align: left; font-family: inherit; color: var(--ink-2); }
+  .legend2 { display: flex; gap: 16px; font-size: 12px; color: var(--ink-2); margin: 2px 0 6px; }
+  .legend2 i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
 </style>
 </head>
 <body>
@@ -157,6 +169,7 @@
     <button data-t="overview" class="on">总览</button>
     <button data-t="spread">实时价差</button>
     <button data-t="funding">资金费差</button>
+    <button data-t="bitget">Bitget 资金费</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -258,6 +271,25 @@
       标"候选"的币需要同时满足：近 3 天和近 7 天都在收钱、7 天里至少 6 天净收钱、预估年化 ≥ 10%。
       没有计入的风险：开平仓时两边价格差的变化、一边先爆仓、费率突然反转。
     </div>
+  </section>
+
+  <!-- ======================= Bitget 资金费排名 + 规律 ======================= -->
+  <section id="bitget">
+    <div class="sub">Bitget 全部 USDT 永续合约当前的资金费率排名，以及用 Bitget 真实历史数据统计的"资金费极端之后价格怎么走"。只观察、不开仓。</div>
+    <div class="tiles" id="bgTiles"></div>
+    <div class="bgcols" id="bgStudy"></div>
+    <div class="card panel"><h2>结算前后的平均价格走势<span class="s">相对结算时刻的涨跌，bps · 横轴是离结算的小时数（0 = 结算）</span></h2>
+      <div class="legend2"><span><i style="background:var(--pos)"></i>正费率极端（做多的付钱给做空）</span><span><i style="background:var(--neg)"></i>负费率极端（做空的付钱给做多）</span></div>
+      <div id="bgPath"></div></div>
+    <div class="card panel"><h2>当前资金费排名<span class="s">折算成每天 %，正的前 10 和负的前 10 · 只算 24h 成交额够大的合约</span></h2><div id="bgBars"></div></div>
+    <div class="card tablebox"><table>
+      <thead><tr><th>品种</th><th>每期费率</th><th>周期</th><th>折算每天</th><th>年化</th><th class="l">谁收钱</th>
+        <th>下次结算</th><th>24h 涨跌</th><th>24h 成交额</th><th>持仓量</th></tr></thead>
+      <tbody id="bgBody"></tbody></table></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">最近的极端结算<span class="s">最近 20 次 · 价格变化相对结算时刻，bps</span></h2><table>
+      <thead><tr><th>品种</th><th>结算时间</th><th>当期费率</th><th>结算前 1h<span class="s">涨跌 bps</span></th><th>结算后 1h</th><th>结算后 4h</th><th>结算后 24h</th></tr></thead>
+      <tbody id="bgEv"></tbody></table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7" id="bgNote"></div>
   </section>
 
   <!-- ======================= 回测 ======================= -->
@@ -392,6 +424,7 @@ function go(t) {
   document.querySelectorAll("main section").forEach(s => s.classList.toggle("on", s.id === t));
   if (t === "spread") refreshSpread();
   if (t === "funding") refreshFunding();
+  if (t === "bitget") refreshBitget(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -523,14 +556,15 @@ function ringGauge(f, big, small, color) {
 }
 
 // 横向发散条形图（资金费差）
-function divBars(el, items, ref) {
+function divBars(el, items, ref, opt = {}) {
   const W = el.clientWidth || 800, rowH = 24, padL = 70, padR = 70, top0 = 22, H = items.length * rowH + 30 + top0;
   if (!items.length) { el.innerHTML = `<div class="empty">正在拉取资金费历史…</div>`; return; }
-  const vals = items.map(d => d.v).concat([ref, 0]);
+  const vf = opt.vfmt || (v => fmt(v, 1, true));
+  const vals = items.map(d => d.v).concat(ref == null ? [0] : [ref, 0]);
   let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.05 || 1; lo -= pad; hi += pad;
   const X = v => padL + (v - lo) / (hi - lo) * (W - padL - padR);
   let g = "";
-  niceTicks(lo, hi, 6).forEach(v => g += `<line x1="${X(v)}" x2="${X(v)}" y1="${top0}" y2="${H - 22}" stroke="${C.grid}"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${fmt(v, 0)}</text>`);
+  niceTicks(lo, hi, 6).forEach(v => g += `<line x1="${X(v)}" x2="${X(v)}" y1="${top0}" y2="${H - 22}" stroke="${C.grid}"/><text x="${X(v)}" y="${H - 6}" text-anchor="middle">${opt.tfmt ? opt.tfmt(v) : fmt(v, 0)}</text>`);
   g += `<line x1="${X(0)}" x2="${X(0)}" y1="${top0}" y2="${H - 22}" stroke="${C.axis}"/>`;
   items.forEach((d, i) => {
     const y = top0 + 8 + i * rowH, h = rowH - 8, xa = Math.min(X(0), X(d.v)), w = Math.max(2, Math.abs(X(d.v) - X(0)));
@@ -538,9 +572,9 @@ function divBars(el, items, ref) {
     g += `<g class="hb" data-i="${i}"><rect x="0" y="${y - 3}" width="${W}" height="${rowH}" fill="transparent"/>` +
          `<text x="${padL - 10}" y="${y + h / 2 + 4}" text-anchor="end" style="fill:${C.ink};font-weight:600">${esc(d.label)}</text>` +
          `<rect x="${xa}" y="${y}" width="${w}" height="${h}" rx="4" fill="${col}" fill-opacity=".85"/>` +
-         `<text x="${d.v >= 0 ? xa + w + 6 : xa - 6}" y="${y + h / 2 + 4}" text-anchor="${d.v >= 0 ? "start" : "end"}" style="fill:${C.ink}">${fmt(d.v, 1, true)}</text></g>`;
+         `<text x="${d.v >= 0 ? xa + w + 6 : xa - 6}" y="${y + h / 2 + 4}" text-anchor="${d.v >= 0 ? "start" : "end"}" style="fill:${C.ink}">${vf(d.v)}</text></g>`;
   });
-  g += `<line x1="${X(ref)}" x2="${X(ref)}" y1="4" y2="${H - 22}" stroke="#f5b83d" stroke-width="1.3" stroke-dasharray="5 4"/>` +
+  if (ref != null) g += `<line x1="${X(ref)}" x2="${X(ref)}" y1="4" y2="${H - 22}" stroke="#f5b83d" stroke-width="1.3" stroke-dasharray="5 4"/>` +
        `<text x="${X(ref) + 5}" y="14" style="fill:#f5b83d">回本线 ${fmt(ref, 1)}（持有 7 天）</text>`;
   el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}</svg>`;
   el.querySelectorAll(".hb").forEach(n => {
@@ -728,6 +762,100 @@ async function refreshFunding() {
   }).join("") || `<tr><td colspan="12" class="empty">正在拉取资金费数据…</td></tr>`;
 }
 
+// ------------------------------------------------------------ Bitget 资金费排名 + 规律
+// 多条折线（结算前后平均走势）
+function multiLine(el, series, opt = {}) {
+  const W = el.clientWidth || 800, H = opt.height || 260, padL = 50, padR = 16, padT = 14, padB = 26;
+  const all = series.flatMap(s => s.pts.filter(p => isNum(p[1])));
+  if (!all.length) { el.innerHTML = `<div class="empty">${opt.empty || "还没有数据"}</div>`; return; }
+  const xs = all.map(p => p[0]); let lo = Math.min(0, ...all.map(p => p[1])), hi = Math.max(0, ...all.map(p => p[1]));
+  const pad = (hi - lo) * 0.1 || 5; lo -= pad; hi += pad;
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  const X = v => padL + (v - x0) / (x1 - x0 || 1) * (W - padL - padR), Y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  let g = `<defs><filter id="mlg" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+  niceTicks(lo, hi).forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${fmt(v, 0)}</text>`);
+  for (let h = Math.ceil(x0 / 2) * 2; h <= x1; h += 2) g += `<text x="${X(h)}" y="${H - 7}" text-anchor="middle">${h > 0 ? "+" + h : h}h</text>`;
+  g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="${C.axis}"/>`;
+  g += `<rect x="${X(0)}" y="${padT}" width="${X(1) - X(0)}" height="${H - padT - padB}" fill="rgba(56,189,248,.06)"/>`;
+  g += `<line x1="${X(0)}" x2="${X(0)}" y1="${padT}" y2="${H - padB}" stroke="#f5b83d" stroke-dasharray="5 4"/><text x="${X(0) + 5}" y="${padT + 12}" style="fill:#f5b83d">结算</text>`;
+  series.forEach(s => {
+    const p = s.pts.filter(q => isNum(q[1]));
+    if (!p.length) return;
+    g += `<polyline points="${p.map(q => `${X(q[0]).toFixed(1)},${Y(q[1]).toFixed(1)}`).join(" ")}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" filter="url(#mlg)"/>`;
+    const l = p[p.length - 1];
+    g += `<circle cx="${X(l[0])}" cy="${Y(l[1])}" r="3.5" fill="${s.color}" stroke="${C.surface}" stroke-width="1.5"/>`;
+  });
+  g += `<line class="cx" y1="${padT}" y2="${H - padB}" stroke="${C.ink}" stroke-opacity=".5" visibility="hidden"/>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}<rect x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg>`;
+  const svg = el.firstChild, cx = svg.querySelector(".cx");
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), h = Math.round(x0 + (e.clientX - r.left - padL) / (W - padL - padR) * (x1 - x0));
+    if (h < x0 || h > x1) return;
+    cx.setAttribute("x1", X(h)); cx.setAttribute("x2", X(h)); cx.setAttribute("visibility", "visible");
+    showTip(`<b>结算${h === 0 ? "时刻" : h > 0 ? "后 " + h + " 小时" : "前 " + -h + " 小时"}</b>` + series.map(s => {
+      const q = s.pts.find(q => q[0] === h);
+      return `<br><span style="color:${s.color}">●</span> ${s.name}：${q && isNum(q[1]) ? fmt(q[1], 1, true) + " bps" : "—"}${q ? `（${q[2]} 次）` : ""}`;
+    }).join(""), e);
+  };
+  svg.onmouseleave = () => { cx.setAttribute("visibility", "hidden"); hideTip(); };
+}
+
+let bgLast = 0, BG = null;
+const bigNum = v => v >= 1e9 ? fmt(v / 1e9, 2) + "B" : v >= 1e6 ? fmt(v / 1e6, 1) + "M" : v >= 1e3 ? fmt(v / 1e3, 0) + "K" : fmt(v, 0);
+function bgBucket(b, sign, fee) {
+  const name = sign > 0 ? "正费率极端" : "负费率极端", col = sign > 0 ? "var(--pos)" : "var(--neg)";
+  const who = sign > 0 ? "做多的人在付钱，做空的收钱" : "做空的人在付钱，做多的收钱";
+  if (!b) return `<div class="card panel"><h2>${name}</h2><div class="empty">正在统计…</div></div>`;
+  const v = b.verdict || {};
+  const big = v.dir ? `<b style="color:${v.dir === "多" ? "var(--pos-ink)" : "var(--neg-ink)"}">结算后倾向开${v.dir}</b>` : `<b style="color:var(--ink)">没有稳定规律</b>`;
+  const row = (k, s) => s ? `<tr><td>${k}</td><td class="${cls(s.mean)}">${fmt(s.mean, 1, true)}</td><td class="${cls(s.median)}">${fmt(s.median, 1, true)}</td><td>${fmt(s.up * 100, 0)}%</td><td>${s.n}</td></tr>` : `<tr><td>${k}</td><td colspan="4" class="muted">—</td></tr>`;
+  const g = b.grab;
+  return `<div class="card panel" style="--accent:${col}"><h2><span style="color:${col}">●</span> ${name}<span class="s">${who} · ${b.n} 次结算 · ${b.symbols} 个币 · 平均每期 ${isNum(b.avg_rate_pct) ? fmt(b.avg_rate_pct, 3) + "%" : "—"}</span></h2>
+    <div class="verdict">${big}<br>${esc(v.text || "")}</div>
+    <table class="mini"><thead><tr><th>价格变化（bps）</th><th>平均</th><th>中位数</th><th>上涨比例</th><th>次数</th></tr></thead><tbody>
+      ${row("结算前 2 小时", b.pre2h)}${row("结算后 1 小时", b.post1h)}${row("结算后 4 小时", b.post4h)}${row("结算后 24 小时", b.post24h)}
+      ${g ? `<tr><td>抢资金费<span class="s">前 1h 开${sign > 0 ? "空" : "多"}、后 1h 平，含资金费、扣 ${fmt(fee, 0)} bps 手续费</span></td><td class="${cls(g.mean)}">${fmt(g.mean, 1, true)}</td><td class="${cls(g.median)}">${fmt(g.median, 1, true)}</td><td>赚钱 ${fmt(g.win * 100, 0)}%</td><td>${g.n}</td></tr>` : ""}
+    </tbody></table></div>`;
+}
+async function refreshBitget(force) {
+  if (!force && Date.now() - bgLast < 15000 && BG) return;
+  bgLast = Date.now();
+  BG = await api("/api/bitget");
+  const R = BG.ranking, st = BG.study;
+  const p0 = R.positive[0], n0 = R.negative[0];
+  const vd = d => d && d.verdict && d.verdict.dir ? "倾向开" + d.verdict.dir : "没有稳定规律";
+  $("bgTiles").innerHTML = [
+    ["正费率最高", p0 ? fmt(p0.daily_pct, 2, true) + "%/天" : "—", p0 ? `${p0.symbol} · 每期 ${fmt(p0.rate_pct, 3, true)}% · ${p0.interval_h}h 一结` : "暂无", p0 ? "pos" : "muted"],
+    ["负费率最低", n0 ? fmt(n0.daily_pct, 2, true) + "%/天" : "—", n0 ? `${n0.symbol} · 每期 ${fmt(n0.rate_pct, 3, true)}% · ${n0.interval_h}h 一结` : "暂无", n0 ? "neg" : "muted"],
+    ["规律统计样本", st ? `${st.positive.n + st.negative.n} 次` : "统计中…", st ? `${st.symbols} 个币 · |每期费率| ≥ ${fmt(st.threshold_pct, 2)}% · ${BG.study_t ? dtm(BG.study_t) : ""}` : "每 6 小时更新", ""],
+    ["当前结论", st ? `正：${vd(st.positive)}` : "—", st ? `负：${vd(st.negative)}` : "", ""],
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--pos)", "var(--neg)", "var(--series)", "#f5b83d"][i]}"><div class="k">${k}</div><div class="v ${c}" ${i === 3 ? 'style="font-size:17px"' : ""}>${v}</div><div class="n">${n}</div></div>`).join("");
+  $("bgStudy").innerHTML = bgBucket(st && st.positive, 1, st && st.fee_bps) + bgBucket(st && st.negative, -1, st && st.fee_bps);
+  multiLine($("bgPath"), st ? [{ name: "正费率极端", color: C.pos, pts: st.positive.path }, { name: "负费率极端", color: C.neg, pts: st.negative.path }] : [],
+            { empty: "正在拉取 Bitget 历史结算和 K 线，第一次大约要 1 分钟…" });
+  const items = R.positive.slice(0, 10).concat(R.negative.slice(0, 10).reverse());
+  divBars($("bgBars"), items.map(r => ({ label: r.symbol, v: r.daily_pct,
+    tip: `<b>${esc(r.symbol)}</b> 每期 ${fmt(r.rate_pct, 4, true)}%（${r.interval_h} 小时一结）<br>折算每天 ${fmt(r.daily_pct, 3, true)}% · 年化 ${fmt(r.apr_pct, 0, true)}%<br>${r.receive} · 下次结算 ${tm(r.next_ms)}<br>24h 涨跌 ${fmt(r.change24h * 100, 1, true)}% · 成交额 ${bigNum(r.volume_usd)}` })),
+    null, { vfmt: v => fmt(v, 2, true) + "%", tfmt: v => fmt(v, 1) + "%" });
+  if (!items.length) $("bgBars").innerHTML = `<div class="empty">${BG.error ? "拉取失败：" + esc(BG.error) : "正在拉取 Bitget 资金费率…"}</div>`;
+  const mins = ms => { const m = Math.max(0, Math.round((ms - BG.now) / 60000)); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m} 分钟`; };
+  $("bgBody").innerHTML = R.positive.concat(R.negative).map(r => `<tr>
+      <td><span class="sym">${esc(r.symbol)}</span></td><td class="${cls(r.rate)}">${fmt(r.rate_pct, 4, true)}%</td><td>${r.interval_h}h</td>
+      <td class="${cls(r.rate)}"><b>${fmt(r.daily_pct, 3, true)}%</b></td><td class="${cls(r.rate)}">${fmt(r.apr_pct, 0, true)}%</td>
+      <td class="l">${r.receive}</td><td>${tm(r.next_ms).slice(0, 5)} <span class="muted">· ${mins(r.next_ms)}后</span></td>
+      <td class="${cls(r.change24h)}">${fmt(r.change24h * 100, 1, true)}%</td><td>${bigNum(r.volume_usd)}</td><td>${bigNum(r.oi_usd)}</td></tr>`).join("")
+    || `<tr><td colspan="10" class="empty">正在拉取…</td></tr>`;
+  const e = v => `<td class="${cls(v)}">${isNum(v) ? fmt(v, 0, true) : "—"}</td>`;
+  $("bgEv").innerHTML = (st ? st.recent.slice(0, 20) : []).map(r => `<tr><td><span class="sym">${esc(r.symbol)}</span></td><td>${dtm(r.t)}</td>
+      <td class="${cls(r.rate_pct)}">${fmt(r.rate_pct, 3, true)}%</td>${e(r.pre1h)}${e(r.post1h)}${e(r.post4h)}${e(r.post24h)}</tr>`).join("")
+    || `<tr><td colspan="7" class="empty">还没有统计到极端结算</td></tr>`;
+  $("bgNote").innerHTML = `<b style="color:var(--ink);font-weight:500">怎么看：</b>资金费率为<b style="color:var(--pos-ink)">正</b>时，做多的人每期付钱给做空的人；为<b style="color:var(--neg-ink)">负</b>时反过来。不同合约结算周期不同（8 / 4 / 1 小时），所以统一折算成"每天 %"再排名。
+    <br><b style="color:var(--ink);font-weight:500">规律统计：</b>对费率最极端的约 40 个币和成交最大的 20 个币，取 Bitget 最近的结算记录和 1 小时 K 线，找出每期费率绝对值 ≥ ${st ? fmt(st.threshold_pct, 2) : "0.1"}% 的结算，看结算前后价格怎么走。
+    只有样本 ≥ 30 次、上涨（或下跌）比例 ≥ 58%、平均幅度大于手续费时，才写"倾向开多 / 开空"，否则写"没有稳定规律"。
+    <br><b style="color:var(--ink);font-weight:500">抢资金费</b>是指结算前 1 小时站到收钱的一边、结算后 1 小时平仓：收到一期资金费，但要承担这 2 小时的涨跌和一来一回的手续费。
+    <br><b style="color:var(--ink);font-weight:500">注意：</b>过去的平均不代表下一次；极端费率的币通常波动很大，单次亏损可能远大于平均值。这里不下单，只帮你看数据。`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -851,13 +979,14 @@ async function loop() {
     if (tab === "overview") await refreshTrades();
     if (tab === "spread") await refreshSpread();
     if (tab === "funding") await refreshFunding();
+    if (tab === "bitget") await refreshBitget();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); });
 </script>
 </body>
 </html>
