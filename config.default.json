@@ -93,5 +93,10 @@
     "top": 15,
     "threshold_pct": 0.1,
     "taker_rt_bps": 12
+  },
+  "breakout": {
+    "top_symbols": 60,
+    "days_1d": 730,
+    "days_4h": 365
   }
 }

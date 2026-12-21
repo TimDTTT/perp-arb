@@ -26,6 +26,7 @@ from aiohttp import web
 
 import alerts
 import bitget_funding
+import breakout
 import collector
 import funding_diff
 from engine import DemoFeed, Engine
@@ -53,6 +54,7 @@ class App:
         self.volumes = {}
         self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
         self.bg = dict(raw=[], raw_t=None, study=None, study_t=None, error=None, hist={})  # Bitget 资金费页面
+        self.bo = dict(state="idle", progress="", started=None, finished=None, error=None, result=None)  # 放量突破回测
         self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
                                       os.path.join(self.data_dir, "alerts_state.json"))
 
@@ -86,7 +88,8 @@ class App:
             asyncio.create_task(self.engine.run()),
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
             asyncio.create_task(self._funding_history_loop()),
-            asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop())]
+            asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
+            asyncio.create_task(self._breakout_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -179,6 +182,86 @@ class App:
             except Exception as ex:
                 log.exception("Bitget 资金费规律统计失败：%s", ex)
             await asyncio.sleep(every_s)
+
+    # ------------------------------------------------------------ 放量突破回测
+    def _breakout_job(self):
+        """在线程里跑：拉 Bitget 成交额最大的合约的日线和 4 小时线（有缓存只补新的），回测两个周期。"""
+        bc = self.cfg.get("breakout", {})
+        res = {}
+        if self.args.demo:
+            for g, d in (("1D", 730), ("4H", 365)):
+                res[g] = breakout.run_all(breakout.demo(g, d), g)
+                res[g]["verdict"] = breakout.verdict(res[g])
+            return res
+        raw = bitget_funding.fetch_ranking_raw()
+        skip = {"USDC", "USDE", "FDUSD", "DAI", "TUSD", "PAXG", "XAUT"}
+        syms = [r["symbol"] for r in sorted(raw, key=lambda r: -r["volume_usd"]) if r["symbol"] not in skip][:bc.get("top_symbols", 60)]
+        if "BTC" not in syms:
+            syms.append("BTC")
+        cdir = os.path.join(self.data_dir, "candles_bitget")
+        os.makedirs(cdir, exist_ok=True)
+        for g, d in (("1D", bc.get("days_1d", 730)), ("4H", bc.get("days_4h", 365))):
+            data = {}
+            for k, sym in enumerate(syms):
+                self.bo["progress"] = f"拉取 {g} K 线：{sym}（{k + 1}/{len(syms)}）"
+                path = os.path.join(cdir, f"{sym}_{g}.json")
+                try:
+                    with open(path) as f:
+                        cache = [tuple(c) for c in json.load(f)]
+                except (OSError, ValueError):
+                    cache = None
+                try:
+                    cs = breakout.fetch_candles(sym, g, d, cache)
+                except Exception as ex:
+                    log.warning("放量突破：%s %s K 线拉取失败：%s", sym, g, ex)
+                    cs = cache or []
+                if cs:
+                    with open(path + ".tmp", "w") as f:
+                        json.dump(cs, f)
+                    os.replace(path + ".tmp", path)
+                    data[sym] = cs
+            self.bo["progress"] = f"回测 {g}…"
+            res[g] = breakout.run_all(data, g)
+            res[g]["verdict"] = breakout.verdict(res[g])
+        return res
+
+    async def _run_breakout(self):
+        loop = asyncio.get_running_loop()
+        self.bo.update(state="running", started=time.time(), error=None, progress="开始…")
+        try:
+            res = await loop.run_in_executor(None, self._breakout_job)
+            self.bo.update(result=res, finished=time.time(), state="done", progress="")
+            if not self.args.demo:
+                with open(os.path.join(self.data_dir, "breakout.json.tmp"), "w") as f:
+                    json.dump(dict(result=res, finished=self.bo["finished"]), f)
+                os.replace(os.path.join(self.data_dir, "breakout.json.tmp"), os.path.join(self.data_dir, "breakout.json"))
+            log.info("放量突破回测完成")
+        except Exception as ex:
+            log.exception("放量突破回测失败")
+            self.bo.update(state="error", error=f"{type(ex).__name__}: {ex}", finished=time.time(), progress="")
+
+    async def _breakout_loop(self, every_s=24 * 3600):
+        try:
+            with open(os.path.join(self.data_dir, "breakout.json")) as f:
+                saved = json.load(f)
+            self.bo.update(result=saved["result"], finished=saved["finished"], state="done")
+        except (OSError, ValueError, KeyError):
+            pass
+        await asyncio.sleep(3 if self.args.demo else 60)
+        while True:
+            if not self.bo["finished"] or time.time() - self.bo["finished"] > every_s - 60:
+                await self._run_breakout()
+            await asyncio.sleep(600)
+
+    async def api_breakout(self, req):
+        b = dict(self.bo)
+        return web.json_response(dict(b, now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
+
+    async def api_breakout_run(self, req):
+        if self.bo["state"] == "running":
+            return web.json_response({"error": "正在运行"}, status=409)
+        asyncio.create_task(self._run_breakout())
+        return web.json_response({"ok": True})
 
     async def api_bitget(self, req):
         bc = self.cfg.get("bitget_funding", {})
@@ -336,6 +419,7 @@ DEFAULTS = {
                  "min_trades_half": 5},
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
+    "breakout": {"top_symbols": 60, "days_1d": 730, "days_4h": 365},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 
@@ -440,6 +524,8 @@ def main():
         web.get("/api/system", a.api_system),
         web.get("/api/funding", a.api_funding),
         web.get("/api/bitget", a.api_bitget),
+        web.get("/api/breakout", a.api_breakout),
+        web.post("/api/breakout/run", a.api_breakout_run),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),

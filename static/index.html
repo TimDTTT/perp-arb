@@ -165,6 +165,12 @@
   #bgHead th.sorted { color: var(--series); }
   .legend2 { display: flex; gap: 16px; font-size: 12px; color: var(--ink-2); margin: 2px 0 6px; }
   .legend2 i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: rgba(6,11,20,.55); border: 1px solid var(--line); }
+  .seg button { background: none; border: 0; color: var(--ink-2); font: inherit; padding: 5px 14px; border-radius: 7px; cursor: pointer; }
+  .seg button.on { color: #fff; background: rgba(56,189,248,.22); }
+  #boVar tr { cursor: pointer; }
+  #boVar tr.sel td { background: rgba(56,189,248,.08); }
+  #boVar tr.sel td:first-child { box-shadow: inset 3px 0 0 var(--series); }
 </style>
 </head>
 <body>
@@ -175,6 +181,7 @@
     <button data-t="spread">实时价差</button>
     <button data-t="funding">资金费差</button>
     <button data-t="bitget">Bitget 资金费</button>
+    <button data-t="breakout">放量突破</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -295,6 +302,43 @@
       <thead><tr><th>品种</th><th>结算时间</th><th>当期费率</th><th>结算前 1h<span class="s">涨跌 bps</span></th><th>结算后 1h</th><th>结算后 4h</th><th>结算后 24h</th></tr></thead>
       <tbody id="bgEv"></tbody></table></div>
     <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7" id="bgNote"></div>
+  </section>
+
+  <!-- ======================= 放量突破回测 ======================= -->
+  <section id="breakout">
+    <div class="sub">把 Dan Zanger 的放量突破规则原样放到 Bitget 合约上回测：成交额最大的约 60 个合约，日线 2 年、4 小时线 1 年。只回测，不开仓。</div>
+    <div class="row" style="gap:12px;align-items:center;margin-bottom:12px">
+      <div class="seg" id="boGran"><button data-g="1D" class="on">日线</button><button data-g="4H">4 小时线</button></div>
+      <button class="btn" id="boRun">重新回测</button><span class="msg" id="boMsg"></span>
+    </div>
+    <div class="verdict" id="boVerdict" style="margin:0 0 14px"></div>
+    <div class="tiles" id="boTiles"></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">四种规则对比<span class="s">点一行，下面的图和交易记录切换到这一种 · 收益都是每笔 1 倍、扣过手续费和滑点</span></h2><table>
+      <thead><tr><th>规则</th><th>交易次数</th><th>胜率</th><th>每笔平均</th><th>中位数</th><th>赚的平均</th><th>亏的平均</th><th>盈亏比<span class="s">总赚 ÷ 总亏</span></th>
+        <th>累计<span class="s">每笔相加，%</span></th><th>最大回撤<span class="s">%</span></th><th>最长连亏</th><th>前一半 / 后一半<span class="s">每笔平均</span></th></tr></thead>
+      <tbody id="boVar"></tbody></table></div>
+    <div class="bgcols">
+      <div class="card panel"><h2 id="boCurveT">累计收益<span class="s">每笔 1 份、按平仓时间相加，% · 不是账户收益（多笔会同时持仓）</span></h2><div id="boCurve"></div></div>
+      <div class="card panel"><h2>每笔收益分布<span class="s">多少笔落在每个区间 · 大部分小亏、少数大赚是这类策略的正常样子</span></h2><div id="boHist"></div></div>
+    </div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">现在的情况<span class="s">最新一根走完的 K 线 · 原版规则 · 刚放量突破的排最前，其余按离阻力线远近</span></h2><table>
+      <thead><tr><th>品种</th><th class="l">状态</th><th>收盘</th><th>阻力线</th><th>离阻力线</th><th>成交额是平时</th><th>整理振幅<span class="s">≤ 35% 算整理过</span></th></tr></thead>
+      <tbody id="boScan"></tbody></table></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">交易记录<span class="s" id="boTrT">最近 50 笔</span></h2><table>
+      <thead><tr><th>品种</th><th>买入</th><th>阻力线</th><th>突破当天量</th><th>最高曾涨</th><th>拿了几根</th><th class="l">怎么卖的</th><th>收益</th></tr></thead>
+      <tbody id="boTr"></tbody></table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <b style="color:var(--ink);font-weight:500">规则（和那张图一致）：</b>
+      ① 阻力线 = 前 20 根 K 线的最高价，这 20 根的振幅不超过 35% 才算"整理过"；
+      ② 收盘第一次站上阻力线，且这根的成交额 ≥ 前 20 根平均的 3 倍；
+      ③ 下一根开盘买入，开盘已经比阻力线高 5% 以上就不追，跌回阻力线下面也不买；
+      ④ 收盘跌回阻力线下面，下一根开盘全卖；盘中跌破阻力线 8% 直接止损；
+      ⑤ 涨到 +15% 先卖 25%，之后收盘跌破 10 根均线（上升支撑）卖掉剩下的；最多拿 60 根。
+      <br><b style="color:var(--ink);font-weight:500">对照组：</b>"量放宽到 1.5 倍"和"不看成交量"用来检验 3 倍量这个条件到底有没有用；"只在 BTC 上涨时做"= BTC 收盘在 50 日均线（4 小时线用 300 根）上方才开仓。
+      <br><b style="color:var(--ink);font-weight:500">成本：</b>Bitget 吃单往返手续费 0.12% + 每边滑点 0.05%。不加杠杆；加杠杆收益和亏损同比例放大。
+      <br><b style="color:var(--ink);font-weight:500">和真实做法的差别：</b>Zanger 是盘中一突破就买，这里要等收盘才能确认量够不够，所以买点晚一些；只回测了现在还在交易的币（已经下架的币没算进去，结果会偏好）。
+      <br><b style="color:var(--ink);font-weight:500">判断标准：</b>交易次数至少 30 次、每笔平均扣费后明显为正、前一半和后一半时间都赚钱，才算"值得继续观察"。
+    </div>
   </section>
 
   <!-- ======================= 回测 ======================= -->
@@ -430,6 +474,7 @@ function go(t) {
   if (t === "spread") refreshSpread();
   if (t === "funding") refreshFunding();
   if (t === "bitget") refreshBitget(true);
+  if (t === "breakout") refreshBreakout(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -881,6 +926,93 @@ async function refreshBitget(force) {
     <br><b style="color:var(--ink);font-weight:500">注意：</b>过去的平均不代表下一次；极端费率的币通常波动很大，单次亏损可能远大于平均值。这里不下单，只帮你看数据。`;
 }
 
+// ------------------------------------------------------------ 放量突破回测
+let BO = null, boGran = "1D", boKey = "zanger", boLast = 0, boState = "";
+document.querySelectorAll("#boGran button").forEach(b => b.onclick = () => {
+  boGran = b.dataset.g; document.querySelectorAll("#boGran button").forEach(x => x.classList.toggle("on", x === b)); renderBreakout();
+});
+$("boRun").onclick = async () => {
+  try { await api("/api/breakout/run", { method: "POST" }); $("boMsg").textContent = "已开始，第一次要拉 K 线，大约 5～10 分钟"; refreshBreakout(true); }
+  catch (e) { $("boMsg").textContent = "没能开始：" + e.message; }
+};
+async function refreshBreakout(force) {
+  const running = BO && BO.state === "running";
+  if (!force && !running && Date.now() - boLast < 30000) return;
+  boLast = Date.now();
+  BO = await api("/api/breakout");
+  if (force || BO.state !== boState || running) renderBreakout();
+  boState = BO.state;
+}
+function histogram(el, vals) {
+  const W = el.clientWidth || 600, H = 240, padL = 40, padR = 10, padT = 14, padB = 28;
+  if (!vals.length) { el.innerHTML = `<div class="empty">没有交易</div>`; return; }
+  const edges = [-Infinity, -10, -5, -2, 0, 2, 5, 10, 20, 40, Infinity];
+  const lab = ["< −10", "−10～−5", "−5～−2", "−2～0", "0～2", "2～5", "5～10", "10～20", "20～40", "> 40"];
+  const cnt = lab.map((_, k) => vals.filter(v => v > edges[k] && v <= edges[k + 1]).length);
+  const mx = Math.max(...cnt, 1), bw = (W - padL - padR) / lab.length;
+  const Y = v => padT + (1 - v / mx) * (H - padT - padB);
+  let g = "";
+  niceTicks(0, mx, 4).forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${padL - 6}" y="${Y(v) + 4}" text-anchor="end">${fmt(v, 0)}</text>`);
+  cnt.forEach((c, k) => {
+    const x = padL + k * bw + 3, col = k < 4 ? C.neg : C.pos;
+    g += `<g class="hb" data-k="${k}"><rect x="${x - 3}" y="${padT}" width="${bw}" height="${H - padT - padB}" fill="transparent"/>` +
+         `<rect x="${x}" y="${Y(c)}" width="${bw - 6}" height="${Math.max(0, H - padB - Y(c))}" rx="3" fill="${col}" fill-opacity=".85"/>` +
+         (c ? `<text x="${x + (bw - 6) / 2}" y="${Y(c) - 4}" text-anchor="middle" style="fill:${C.ink}">${c}</text>` : "") +
+         `<text x="${x + (bw - 6) / 2}" y="${H - 9}" text-anchor="middle" style="font-size:10.5px">${lab[k]}</text></g>`;
+  });
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}</svg>`;
+  el.querySelectorAll(".hb").forEach(n => { n.onmousemove = e => showTip(`收益 ${lab[+n.dataset.k]}%：${cnt[+n.dataset.k]} 笔（${fmt(cnt[+n.dataset.k] / vals.length * 100, 0)}%）`, e); n.onmouseleave = hideTip; });
+}
+function renderBreakout() {
+  if (!BO) return;
+  const run = BO.state === "running";
+  $("boRun").disabled = run;
+  $("boMsg").innerHTML = run ? `<span class="warn">回测运行中…${esc(BO.progress || "")}（已用 ${dur(Date.now() / 1000 - BO.started)}）</span>`
+    : BO.state === "error" ? `<span class="neg">出错：${esc(BO.error || "")}</span>`
+    : BO.finished ? `上次回测：${dtm(BO.finished * 1000)} · 每天自动重跑一次` : "";
+  const R = BO.result && BO.result[boGran];
+  if (!R) {
+    $("boVerdict").innerHTML = run ? "正在拉取 Bitget K 线并回测，第一次大约 5～10 分钟…" : "还没有结果，点「重新回测」开始";
+    ["boTiles", "boVar", "boCurve", "boHist", "boScan", "boTr"].forEach(id => $(id).innerHTML = "");
+    return;
+  }
+  const V = R.variants, z = V.find(v => v.key === "zanger") || {}, sel = V.find(v => v.key === boKey) || z;
+  const good = /^值得/.test(R.verdict || "");
+  $("boVerdict").innerHTML = `<b style="color:${good ? "var(--pos-ink)" : "var(--neg-ink)"}">${good ? "值得继续观察" : "不建议用"}</b><br>${esc((R.verdict || "").replace(/^[^：]+：/, ""))}`;
+  const span = R.span && R.span[0] ? `${new Date(R.span[0]).toLocaleDateString("zh-CN")} ～ ${new Date(R.span[1]).toLocaleDateString("zh-CN")}` : "";
+  $("boTiles").innerHTML = [
+    ["原版交易次数", z.n ?? 0, `${R.n_symbols} 个合约 · ${span}`, ""],
+    ["胜率", isNum(z.win) ? fmt(z.win * 100, 0) + "%" : "—", "赚钱的笔数占比", ""],
+    ["每笔平均（扣费后）", isNum(z.mean) ? fmt(z.mean, 2, true) + "%" : "—", `赚的 ${fmt(z.avg_win, 1, true)}% · 亏的 ${fmt(z.avg_loss, 1, true)}%`, cls(z.mean)],
+    ["最大回撤", isNum(z.maxdd) ? fmt(z.maxdd, 1) + "%" : "—", `最长连亏 ${z.max_losing_streak ?? "—"} 笔`, isNum(z.maxdd) && z.maxdd < 0 ? "neg" : ""],
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--series)", "#9864ff", "var(--pos)", "var(--neg)"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const pc = (v, d = 2) => isNum(v) ? `<td class="${cls(v)}">${fmt(v, d, true)}%</td>` : "<td>—</td>";
+  $("boVar").innerHTML = V.map(v => `<tr class="${v.key === sel.key ? "sel" : ""}" data-k="${v.key}">
+      <td style="text-align:left"><b>${esc(v.name)}</b></td><td>${v.n}</td><td>${isNum(v.win) ? fmt(v.win * 100, 0) + "%" : "—"}</td>
+      ${pc(v.mean)}${pc(v.median)}${pc(v.avg_win, 1)}${pc(v.avg_loss, 1)}<td>${isNum(v.pf) ? fmt(v.pf, 2) : "—"}</td>
+      ${pc(v.total, 0)}${pc(v.maxdd, 0)}<td>${v.max_losing_streak ?? "—"}</td>
+      <td><span class="${cls(v.first_half)}">${isNum(v.first_half) ? fmt(v.first_half, 2, true) : "—"}</span> / <span class="${cls(v.second_half)}">${isNum(v.second_half) ? fmt(v.second_half, 2, true) : "—"}</span></td></tr>`).join("");
+  $("boVar").querySelectorAll("tr").forEach(tr => tr.onclick = () => { boKey = tr.dataset.k; renderBreakout(); });
+  $("boCurveT").firstChild.textContent = `累计收益 · ${sel.name}`;
+  const cv = sel.curve || [];
+  lineChart($("boCurve"), { xs: cv.map(p => p[0]), ys: cv.map(p => p[1]), area: true, zero: true, height: 240, padR: 70,
+    color: C.series, yfmt: v => fmt(v, 0), xfmt: v => new Date(v).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" }),
+    lastTag: cv.length ? { text: fmt(cv[cv.length - 1][1], 0, true) + "%", color: cv[cv.length - 1][1] >= 0 ? C.pos : C.neg } : null,
+    tipFn: i => `${dtm(cv[i][0])}<br>累计 ${fmt(cv[i][1], 1, true)}%（第 ${i + 1} 笔）`, empty: "没有交易" });
+  const tr = (R.trades && R.trades[sel.key]) || [];
+  histogram($("boHist"), tr.map(t => t.ret_pct));
+  $("boTrT").textContent = `${sel.name} · 最近 50 笔（共 ${tr.length} 笔）`;
+  $("boTr").innerHTML = tr.slice(0, 50).map(t => `<tr><td><span class="sym">${esc(t.symbol)}</span></td><td>${dtm(t.entry_t)}</td>
+      <td>${fmt(t.pivot, t.pivot < 1 ? 5 : 2)}</td><td>${fmt(t.vol_x, 1)} 倍</td><td class="pos">${fmt(t.mfe_pct, 1, true)}%</td><td>${t.bars}</td>
+      <td class="l">${esc(t.reason)}${t.tp ? '<span class="muted"> · 已先卖 25%</span>' : ""}</td><td class="${cls(t.ret_pct)}"><b>${fmt(t.ret_pct, 2, true)}%</b></td></tr>`).join("")
+    || `<tr><td colspan="8" class="empty">没有交易</td></tr>`;
+  const stc = st => st === "放量突破" ? "hold" : st === "突破但量不够" ? "bad" : st === "已在阻力线上方" ? "" : "idle";
+  $("boScan").innerHTML = (R.scan || []).slice(0, 30).map(x => `<tr><td><span class="sym">${esc(x.symbol)}</span></td>
+      <td class="l"><span class="pill ${stc(x.status)}">${esc(x.status)}</span></td><td>${fmt(x.close, x.close < 1 ? 5 : 2)}</td><td>${fmt(x.pivot, x.pivot < 1 ? 5 : 2)}</td>
+      <td class="${cls(x.dist_pct)}">${fmt(x.dist_pct, 1, true)}%</td><td class="${x.vol_x >= 3 ? "pos" : ""}">${isNum(x.vol_x) ? fmt(x.vol_x, 1) + " 倍" : "—"}</td>
+      <td class="${x.tight ? "" : "muted"}">${fmt(x.base_range_pct, 0)}%</td></tr>`).join("") || `<tr><td colspan="7" class="empty">—</td></tr>`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -1005,13 +1137,14 @@ async function loop() {
     if (tab === "spread") await refreshSpread();
     if (tab === "funding") await refreshFunding();
     if (tab === "bitget") await refreshBitget();
+    if (tab === "breakout") await refreshBreakout();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); });
 </script>
 </body>
 </html>

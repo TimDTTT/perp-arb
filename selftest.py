@@ -707,6 +707,46 @@ def test_bitget_funding():
     print("ok  Bitget 资金费排名和规律统计")
 
 
+def test_breakout():
+    import breakout as bo
+    D = 86_400_000
+    def bar(k, o, h, l, c, v):
+        return (k * D, o, h, l, c, v)
+    # 25 根横盘（阻力线 105）→ 第 25 根放 4 倍量收 104 以上… 这里收 106 → 第 26 根开 106.5 买入 → 一路涨到 +20% → 跌破 10 日均线卖出
+    cs = [bar(k, 100, 105, 95, 100, 1000) for k in range(25)]
+    cs.append(bar(25, 100, 107, 100, 106, 4000))
+    px = 106.5
+    for k in range(26, 40):
+        cs.append(bar(k, px, px * 1.03, px * 0.99, px * 1.02, 1500)); px *= 1.02
+    top = px
+    for k in range(40, 50):
+        cs.append(bar(k, px, px * 1.005, px * 0.93, px * 0.94, 1500)); px *= 0.94
+    p = dict(bo.BASE)
+    tr = bo.run_symbol("X", cs, p)
+    assert len(tr) == 1, tr
+    t = tr[0]
+    assert t["entry_t"] == 26 * D and t["vol_x"] == 4.0 and t["tp"] and t["reason"] == "跌破均线", t
+    assert t["ret_pct"] > 10, t
+    # 同样的走势，但突破那天只有 1.5 倍量 → 原版不买；不看量时买
+    cs2 = list(cs); cs2[25] = bar(25, 100, 107, 100, 106, 1500)
+    assert bo.run_symbol("X", cs2, p) == []
+    assert len(bo.run_symbol("X", cs2, dict(p, vol_mult=0))) == 1
+    # 开盘已经高出阻力线 5% 以上 → 不追
+    cs3 = list(cs); cs3[26] = bar(26, 111, 112, 110, 111, 1500)
+    assert bo.run_symbol("X", cs3, p) == []
+    # 第二天就跌回阻力线下面 → 第三天开盘卖，小亏
+    cs4 = cs[:27] + [bar(27, 106, 106.5, 103, 103.5, 1500), bar(28, 103, 104, 102, 103, 1000)] + [bar(k, 103, 104, 102, 103, 1000) for k in range(29, 35)]
+    cs4[26] = bar(26, 106.5, 107, 105.5, 106, 1500)
+    t4 = bo.run_symbol("X", cs4, p)[0]
+    assert t4["reason"] == "跌回阻力线" and t4["exit_t"] == 28 * D and -5 < t4["ret_pct"] < 0, t4
+    # 改未来的数据不应该影响之前的信号（没有偷看未来）
+    cs5 = list(cs4); cs5[30] = bar(30, 103, 200, 1, 150, 99999)
+    assert bo.run_symbol("X", cs5, p)[0]["entry_t"] == t4["entry_t"]
+    r = bo.run_all(bo.demo("1D", 400, n_sym=8), "1D")
+    assert len(r["variants"]) == 4 and r["scan"] and isinstance(bo.verdict(r), str)
+    print("ok  放量突破回测：买点、不追高、跌回阻力线、分批卖、不偷看未来")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -729,4 +769,5 @@ if __name__ == "__main__":
     test_funding_diff()
     test_alerts()
     test_bitget_funding()
+    test_breakout()
     print("全部通过")
