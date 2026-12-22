@@ -182,6 +182,7 @@
     <button data-t="funding">资金费差</button>
     <button data-t="bitget">Bitget 资金费</button>
     <button data-t="breakout">放量突破</button>
+    <button data-t="senti">BTC 情绪</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -341,6 +342,34 @@
     </div>
   </section>
 
+  <!-- ======================= BTC 情绪反转模拟盘 ======================= -->
+  <section id="senti">
+    <div class="sub">检验那个"年化 186.63%"的 BTC 账户情绪反转策略：从现在开始往后，严格按它的规则模拟交易（不下单）。这些数据是它回测时不可能看到的。</div>
+    <div class="row" style="gap:12px;align-items:center;margin-bottom:12px">
+      <div class="seg" id="seSrc"><button data-s="binance" class="on">用币安多空比</button><button data-s="bitget">用 Bitget 多空比</button></div>
+      <span class="msg" id="seMsg"></span>
+    </div>
+    <div class="verdict" id="seVerdict" style="margin:0 0 14px"></div>
+    <div class="tiles" id="seTiles"></div>
+    <div class="bgcols">
+      <div class="card panel"><h2>模拟盘收益 vs 一直拿着 BTC<span class="s">从开始那一刻算，%</span></h2>
+        <div class="legend2"><span><i style="background:var(--series)"></i>策略（扣手续费和资金费）</span><span><i style="background:#f5b83d"></i>BTC 涨跌</span></div><div id="seCurve"></div></div>
+      <div class="card panel"><h2>多空账户比和它的 24 小时均线<span class="s">最近 7 天 · 比均线高 → 做空，比均线低 → 做多</span></h2>
+        <div class="legend2"><span><i style="background:var(--neg)"></i>多空账户比</span><span><i style="background:var(--ink-2)"></i>24 小时均线</span></div><div id="seRatio"></div></div>
+    </div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">调仓记录<span class="s">最近 60 次 · 每次调仓都是"平掉旧方向 + 开新方向"，两次手续费</span></h2><table>
+      <thead><tr><th>时间</th><th class="l">开</th><th>BTC 价格</th><th>多空比</th><th>24h 均线</th><th>平仓时价格</th><th>这一笔盈亏<span class="s">USDT，含两次手续费</span></th></tr></thead>
+      <tbody id="seTr"></tbody></table></div>
+    <div class="card panel"><h2>回放：最近约 20 天<span class="s">交易所接口还能拿到的历史，按同样规则算一遍 · 只供参考，不算检验</span></h2>
+      <div id="seRpSum" style="font-size:13px;margin-bottom:8px"></div><div id="seRp"></div></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <b style="color:var(--ink);font-weight:500">规则（原样照搬）：</b>每小时看一次 BTC 多空账户比（做多的账户数 ÷ 做空的账户数），比最近 24 小时均线高就做空、低就做多，1 倍仓位，一直在场内。
+      <br><b style="color:var(--ink);font-weight:500">模拟方式：</b>每 2 分钟查一次交易所，发现新一小时的多空比，就按那一刻 Bitget BTCUSDT 的成交价调仓；每次开、平各扣 0.06% 吃单手续费；资金费按 Bitget 实际结算记账。起始 10,000 USDT。
+      <br><b style="color:var(--ink);font-weight:500">两份对照：</b>原回测没说清用哪个交易所的多空比，币安的最常用，所以两份都跑。
+      <br><b style="color:var(--ink);font-weight:500">怎么判断：</b>至少跑满 30 天才显示年化，60 天以上才有参考价值。要和声称的 186.63% 比，同时也要比"一直拿着 BTC"。
+    </div>
+  </section>
+
   <!-- ======================= 回测 ======================= -->
   <section id="backtest">
     <div class="row">
@@ -475,6 +504,7 @@ function go(t) {
   if (t === "funding") refreshFunding();
   if (t === "bitget") refreshBitget(true);
   if (t === "breakout") refreshBreakout(true);
+  if (t === "senti") refreshSenti(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -1013,6 +1043,92 @@ function renderBreakout() {
       <td class="${x.tight ? "" : "muted"}">${fmt(x.base_range_pct, 0)}%</td></tr>`).join("") || `<tr><td colspan="7" class="empty">—</td></tr>`;
 }
 
+// ------------------------------------------------------------ BTC 情绪反转模拟盘
+// 时间轴多折线
+function tsLines(el, series, opt = {}) {
+  const W = el.clientWidth || 600, H = opt.height || 240, padL = 50, padR = 16, padT = 12, padB = 24;
+  const all = series.flatMap(s => s.pts);
+  if (all.length < 2) { el.innerHTML = `<div class="empty">${opt.empty || "还没有数据"}</div>`; return; }
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  let lo = Math.min(...ys, ...(opt.zero ? [0] : [])), hi = Math.max(...ys, ...(opt.zero ? [0] : []));
+  const pad = (hi - lo) * 0.08 || 1; lo -= pad; hi += pad;
+  const x0 = Math.min(...xs), x1 = Math.max(...xs) === x0 ? x0 + 1 : Math.max(...xs);
+  const X = v => padL + (v - x0) / (x1 - x0) * (W - padL - padR), Y = v => padT + (hi - v) / (hi - lo) * (H - padT - padB);
+  const yf = opt.yfmt || (v => fmt(v, 1));
+  let g = `<defs><filter id="tsg" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
+  niceTicks(lo, hi).forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${yf(v)}</text>`);
+  const nX = Math.max(2, Math.floor((W - padL - padR) / 150));
+  for (let k = 0; k <= nX; k++) { const v = x0 + (x1 - x0) * k / nX; g += `<text x="${X(v)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === nX ? "end" : "middle"}">${dtm(v)}</text>`; }
+  if (opt.zero) g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="${C.axis}"/>`;
+  series.forEach(s => {
+    if (!s.pts.length) return;
+    g += `<polyline points="${s.pts.map(p => `${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(" ")}" fill="none" stroke="${s.color}" stroke-width="${s.width || 2}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ""} stroke-linejoin="round" ${s.glow === false ? "" : 'filter="url(#tsg)"'}/>`;
+  });
+  g += `<line class="cx" y1="${padT}" y2="${H - padB}" stroke="${C.ink}" stroke-opacity=".5" visibility="hidden"/>`;
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}<rect x="${padL}" y="0" width="${W - padL - padR}" height="${H}" fill="transparent"/></svg>`;
+  const svg = el.firstChild, cx = svg.querySelector(".cx");
+  svg.onmousemove = e => {
+    const r = svg.getBoundingClientRect(), xv = x0 + (e.clientX - r.left - padL) / (W - padL - padR) * (x1 - x0);
+    cx.setAttribute("x1", X(xv)); cx.setAttribute("x2", X(xv)); cx.setAttribute("visibility", "visible");
+    showTip(dtm(xv) + series.map(s => {
+      if (!s.pts.length) return "";
+      let b = s.pts[0]; for (const p of s.pts) { if (p[0] <= xv) b = p; else break; }
+      return `<br><span style="color:${s.color}">●</span> ${s.name}：${yf(b[1])}`;
+    }).join(""), e);
+  };
+  svg.onmouseleave = () => { cx.setAttribute("visibility", "hidden"); hideTip(); };
+}
+
+let SE = null, seSrc = "binance", seLast = 0;
+document.querySelectorAll("#seSrc button").forEach(b => b.onclick = () => {
+  seSrc = b.dataset.s; document.querySelectorAll("#seSrc button").forEach(x => x.classList.toggle("on", x === b)); renderSenti();
+});
+async function refreshSenti(force) {
+  if (!force && Date.now() - seLast < 30000) return;
+  seLast = Date.now();
+  SE = await api("/api/sentiment");
+  renderSenti();
+}
+function renderSenti() {
+  if (!SE) return;
+  const D = SE.sources[seSrc], m = D.summary || {};
+  const errs = Object.entries(SE.errors || {}).map(([k, v]) => `${k}：${esc(v)}`);
+  $("seMsg").innerHTML = (SE.price ? `BTC ${fmt(SE.price, 1)}` : "") + (errs.length ? ` · <span class="neg">${errs.join("；")}</span>` : "");
+  const pct = (v, d = 2) => isNum(v) ? fmt(v, d, true) + "%" : "—";
+  if (!m.running) {
+    $("seVerdict").innerHTML = D.error ? `<span class="neg">拿不到${esc(D.name)}：${esc(D.error)}</span>` : "正在等第一份多空比数据…";
+  } else {
+    const verdict = m.days < 30 ? `已运行 ${fmt(m.days, 1)} 天，<b>还太短，不下结论</b>（满 30 天显示年化，60 天以上才有参考价值）`
+      : `已运行 ${fmt(m.days, 0)} 天：年化 <b class="${cls(m.apr_pct)}">${pct(m.apr_pct, 1)}</b>，声称的是 +186.63%；同期一直拿着 BTC 是 ${pct(m.btc_pct)}` +
+        (m.apr_pct >= 100 ? " → 目前达到了声称的水平，继续观察" : " → <b>没有达到声称的水平</b>");
+    $("seVerdict").innerHTML = verdict;
+  }
+  const posTxt = m.pos ? `<span class="${m.pos > 0 ? "pos" : "neg"}">${m.pos > 0 ? "做多" : "做空"}</span>` : "空仓";
+  $("seTiles").innerHTML = [
+    ["模拟盘收益", m.running ? pct(m.ret_pct) : "—", m.running ? `权益 ${fmt(m.equity, 0)} USDT · 运行 ${fmt(m.days, 1)} 天` : "等待开始", m.running ? cls(m.ret_pct) : "muted"],
+    ["同期一直拿着 BTC", m.running ? pct(m.btc_pct) : "—", m.running ? `从 ${fmt(m.start_price, 0)} 开始` : "", m.running ? cls(m.btc_pct) : "muted"],
+    ["当前方向", m.running ? posTxt : "—", isNum(m.last_ratio) ? `多空比 ${fmt(m.last_ratio, 3)} · 均线 ${isNum(m.last_ma) ? fmt(m.last_ma, 3) : "—"}` : "", ""],
+    ["成本", m.running ? `${fmt(m.fees + 0, 0)} USDT` : "—", m.running ? `手续费 · 资金费 ${fmt(m.funding, 1, true)} · 调仓 ${m.trades} 次` : "", m.running ? "neg" : "muted"],
+    ["最大回撤", m.running ? pct(m.maxdd_pct) : "—", isNum(m.win) ? `胜率 ${fmt(m.win * 100, 0)}%` : "", m.running && m.maxdd_pct < 0 ? "neg" : ""],
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--series)", "#f5b83d", "#9864ff", "var(--neg)", "var(--neg)"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  tsLines($("seCurve"), [{ name: "策略", color: C.series, pts: D.curve.map(p => [p[0], p[1]]) },
+                         { name: "BTC", color: "#f5b83d", pts: D.curve.map(p => [p[0], p[2]]), width: 1.5, glow: false }],
+          { zero: true, yfmt: v => fmt(v, 1, true) + "%", empty: "模拟盘刚开始，每小时记一个点，过几个小时就有曲线了" });
+  tsLines($("seRatio"), [{ name: "多空比", color: C.neg, pts: D.ratios.map(p => [p[0], p[1]]) },
+                         { name: "24h 均线", color: C.ink2, pts: D.ratios.map(p => [p[0], p[2]]), width: 1.5, dash: "5 4", glow: false }],
+          { yfmt: v => fmt(v, 2), empty: D.error ? "拿不到数据：" + esc(D.error) : "正在拉取…" });
+  $("seTr").innerHTML = D.trades.map(t => `<tr><td>${dtm(t.t)}</td><td class="l"><span class="${t.side === "多" ? "pos" : "neg"}">${t.side === "多" ? "做多" : "做空"}</span></td>
+      <td>${fmt(t.price, 1)}</td><td>${fmt(t.ratio, 3)}</td><td>${fmt(t.ma, 3)}</td><td>${isNum(t.exit) ? fmt(t.exit, 1) : '<span class="muted">持仓中</span>'}</td>
+      <td class="${cls(t.pnl)}">${isNum(t.pnl) ? fmt(t.pnl, 2, true) : "—"}</td></tr>`).join("") || `<tr><td colspan="7" class="empty">还没有调仓</td></tr>`;
+  const R = D.replay;
+  if (R) {
+    $("seRpSum").innerHTML = `${dtm(R.from)} ～ ${dtm(R.to)}（${fmt(R.days, 1)} 天）：策略 <b class="${cls(R.ret_pct)}">${pct(R.ret_pct)}</b>，一直拿着 BTC ${pct(R.btc_pct)}，` +
+      `调仓 ${R.trades} 次，手续费 ${fmt(R.fees, 0)} USDT（起始 10,000），最大回撤 ${pct(R.maxdd_pct)}。<span class="muted">没算资金费；多空比按公布后 5 分钟、下一根 K 线开盘成交。</span>`;
+    tsLines($("seRp"), [{ name: "策略", color: C.series, pts: R.curve.map(p => [p[0], p[1]]) },
+                        { name: "BTC", color: "#f5b83d", pts: R.curve.map(p => [p[0], p[2]]), width: 1.5, glow: false }], { zero: true, yfmt: v => fmt(v, 1, true) + "%" });
+  } else { $("seRpSum").textContent = "正在准备回放…"; $("seRp").innerHTML = ""; }
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -1138,13 +1254,14 @@ async function loop() {
     if (tab === "funding") await refreshFunding();
     if (tab === "bitget") await refreshBitget();
     if (tab === "breakout") await refreshBreakout();
+    if (tab === "senti") await refreshSenti();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); });
 </script>
 </body>
 </html>

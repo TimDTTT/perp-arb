@@ -747,6 +747,38 @@ def test_breakout():
     print("ok  放量突破回测：买点、不追高、跌回阻力线、分批卖、不偷看未来")
 
 
+def test_sentiment():
+    import sentiment as se
+    H = se.H
+    # 解析：两种接口格式都能读出多空比
+    assert se._parse_ratio_items([{"timestamp": 5, "longShortRatio": "1.5"}]) == [(5, 1.5)]
+    (t7, r7), = se._parse_ratio_items([{"ts": "7", "longAccountRatio": "0.6", "shortAccountRatio": "0.4"}])
+    assert t7 == 7 and abs(r7 - 1.5) < 1e-9
+    # 信号：高于 24 小时均线做空，低于做多
+    base = [(k * H, 1.0) for k in range(23)]
+    assert se.signal(base + [(23 * H, 1.2)]) == -1 and se.signal(base + [(23 * H, 0.8)]) == 1
+    assert se.signal(base) is None
+    # 账户：做多 1 BTC@100 → 反手做空 @110 → 盈亏和两次手续费
+    a = se.new_account(100.0)
+    assert se.step(a, 0, 100.0, base + [(23 * H, 0.8)], fee_bps=10)
+    assert a["pos"] == 1 and abs(a["qty"] - 1.0) < 1e-12 and abs(a["cash"] - 99.9) < 1e-9
+    assert not se.step(a, 1, 100.0, base + [(23 * H, 0.8)], fee_bps=10), "同一小时的数据不重复处理"
+    assert se.step(a, 2, 110.0, base + [(23 * H, 0.8), (24 * H, 1.5)], fee_bps=10)
+    assert a["pos"] == -1 and abs(a["cash"] - (99.9 + 10 - 0.11 - a["qty"] * 110 * 0.001)) < 1e-9
+    assert abs(se.equity(a, 100.0) - (a["cash"] + a["qty"] * 10)) < 1e-9
+    # 资金费：做空时遇到正费率 → 收钱；之前结算过的不重复记
+    a["last_funding_t"] = 1
+    c0 = a["cash"]
+    assert se.apply_funding(a, [(3, 0.001)], 100.0) and abs(a["cash"] - c0 - a["qty"] * 100 * 0.001) < 1e-9
+    assert not se.apply_funding(a, [(3, 0.001)], 100.0)
+    # 回放：多空比公布后才成交，没有偷看
+    now = 1000 * H
+    r, c = se.demo_ratios(now, 200), se.demo_candles(now, 200)
+    rp = se.replay(r, c)
+    assert rp and rp["trades"] > 0 and rp["from"] >= r[23][0] + H
+    print("ok  BTC 情绪反转模拟盘：信号、调仓、手续费、资金费、回放")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -770,4 +802,5 @@ if __name__ == "__main__":
     test_alerts()
     test_bitget_funding()
     test_breakout()
+    test_sentiment()
     print("全部通过")

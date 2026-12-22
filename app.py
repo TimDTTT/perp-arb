@@ -27,6 +27,7 @@ from aiohttp import web
 import alerts
 import bitget_funding
 import breakout
+import sentiment
 import collector
 import funding_diff
 from engine import DemoFeed, Engine
@@ -55,6 +56,8 @@ class App:
         self.fhist, self.fhist_t, self.fdemo_cur = {}, None, {}   # 资金费历史（资金费差页面用）
         self.bg = dict(raw=[], raw_t=None, study=None, study_t=None, error=None, hist={})  # Bitget 资金费页面
         self.bo = dict(state="idle", progress="", started=None, finished=None, error=None, result=None)  # 放量突破回测
+        self.sent = dict(acc={k: sentiment.new_account() for k in sentiment.SOURCES}, ratios={}, price=None,
+                         errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
         self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
                                       os.path.join(self.data_dir, "alerts_state.json"))
 
@@ -89,7 +92,7 @@ class App:
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
             asyncio.create_task(self._funding_history_loop()),
             asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
-            asyncio.create_task(self._breakout_loop())]
+            asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -263,6 +266,106 @@ class App:
         asyncio.create_task(self._run_breakout())
         return web.json_response({"ok": True})
 
+    # ------------------------------------------------------------ BTC 情绪反转模拟盘
+    def _sentiment_path(self):
+        return os.path.join(self.data_dir, "btc_sentiment.json")
+
+    def _sentiment_save(self):
+        if self.args.demo:
+            return
+        tmp = self._sentiment_path() + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(dict(acc=self.sent["acc"]), f)
+        os.replace(tmp, self._sentiment_path())
+
+    async def _sentiment_loop(self):
+        """每分钟：Bitget BTC 价格；每 2 分钟：两个交易所的多空账户比（有新一小时的就调仓）；
+        每 15 分钟：资金费结算记录；每 6 小时：回放最近约 20 天。"""
+        loop = asyncio.get_running_loop()
+        S = self.sent
+        fee = self.cfg.get("sentiment", {}).get("taker_bps", 6.0)
+        if self.args.demo:
+            now = int(time.time() * 1000)
+            r, c = sentiment.demo_ratios(now), sentiment.demo_candles(now)
+            for k, src in enumerate(sentiment.SOURCES):
+                rr = [(t, v * (1 + 0.03 * k)) for t, v in r]
+                a = S["acc"][src]
+                for i in range(len(c) - 150, len(c)):         # 假装最近 150 小时是实时跑出来的
+                    t, px = c[i][0], c[i][1]
+                    sentiment.step(a, t, px, rr[:i - 1], fee)
+                    sentiment.mark(a, t, px)
+                S["ratios"][src] = rr
+                S["replay"][src] = sentiment.replay(rr, c, fee)
+            S["price"], S["replay_t"] = c[-1][2], now
+            return
+        try:
+            with open(self._sentiment_path()) as f:
+                for k, v in json.load(f)["acc"].items():
+                    if k in S["acc"]:
+                        S["acc"][k] = dict(sentiment.new_account(), **v)
+        except (OSError, ValueError, KeyError):
+            pass
+        n = 0
+        while True:
+            now = int(time.time() * 1000)
+            try:
+                S["price"] = await loop.run_in_executor(None, sentiment.fetch_price)
+                S["errors"].pop("price", None)
+            except Exception as ex:
+                S["errors"]["price"] = f"{type(ex).__name__}: {ex}"
+            px = S["price"]
+            changed = False
+            if n % 2 == 0:
+                for src in sentiment.SOURCES:
+                    try:
+                        S["ratios"][src] = await loop.run_in_executor(None, sentiment.fetch_ratios, src)
+                        S["errors"].pop(src, None)
+                    except Exception as ex:
+                        S["errors"][src] = f"{type(ex).__name__}: {ex}"
+                    if px and S["ratios"].get(src):
+                        changed |= sentiment.step(S["acc"][src], now, px, S["ratios"][src], fee)
+            if n % 15 == 0 and px:
+                try:
+                    fs = await loop.run_in_executor(None, sentiment.fetch_funding)
+                    for a in S["acc"].values():
+                        if a["start_t"] is not None:
+                            changed |= sentiment.apply_funding(a, fs, px)
+                    S["errors"].pop("funding", None)
+                except Exception as ex:
+                    S["errors"]["funding"] = f"{type(ex).__name__}: {ex}"
+            if px:
+                for a in S["acc"].values():
+                    if a["start_t"] is not None:
+                        before = len(a["curve"]); sentiment.mark(a, now, px); changed |= len(a["curve"]) != before
+            if changed:
+                self._sentiment_save()
+            if n % 360 == 0:
+                try:
+                    c = await loop.run_in_executor(None, sentiment.fetch_candles_1h)
+                    S["replay"] = {src: sentiment.replay(S["ratios"].get(src, []), c, fee) for src in sentiment.SOURCES}
+                    S["replay_t"] = now
+                except Exception as ex:
+                    S["errors"]["replay"] = f"{type(ex).__name__}: {ex}"
+            n += 1
+            await asyncio.sleep(60)
+
+    async def api_sentiment(self, req):
+        S, now = self.sent, int(time.time() * 1000)
+        out = {}
+        for src, name in sentiment.SOURCES.items():
+            a = S["acc"][src]
+            px = S["price"]
+            r = S["ratios"].get(src, [])
+            ma = [sum(v for _, v in r[i - 23:i + 1]) / 24 for i in range(23, len(r))]
+            out[src] = dict(name=name, summary=sentiment.summary(a, px, now) if px else dict(running=False),
+                            curve=[[t, round((e / a["start_cash"] - 1) * 100, 2), round((p / a["start_price"] - 1) * 100, 2)]
+                                   for t, e, p in a["curve"]] if a["start_price"] else [],
+                            trades=a["trades"][-60:][::-1],
+                            ratios=[[t, v, round(m, 4)] for (t, v), m in zip(r[23:], ma)][-24 * 7:],
+                            replay=S["replay"].get(src), error=S["errors"].get(src))
+        return web.json_response(dict(sources=out, price=S["price"], errors=S["errors"], replay_t=S["replay_t"],
+                                      now=now, mode="demo" if self.args.demo else "live"))
+
     async def api_bitget(self, req):
         bc = self.cfg.get("bitget_funding", {})
         now = int(time.time() * 1000)
@@ -419,6 +522,7 @@ DEFAULTS = {
                  "min_trades_half": 5},
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
+    "sentiment": {"taker_bps": 6},
     "breakout": {"top_symbols": 60, "days_1d": 730, "days_4h": 365},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
@@ -525,6 +629,7 @@ def main():
         web.get("/api/funding", a.api_funding),
         web.get("/api/bitget", a.api_bitget),
         web.get("/api/breakout", a.api_breakout),
+        web.get("/api/sentiment", a.api_sentiment),
         web.post("/api/breakout/run", a.api_breakout_run),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),

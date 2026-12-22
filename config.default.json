@@ -98,5 +98,8 @@
     "top_symbols": 60,
     "days_1d": 730,
     "days_4h": 365
+  },
+  "sentiment": {
+    "taker_bps": 6
   }
 }
