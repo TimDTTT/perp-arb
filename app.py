@@ -28,6 +28,7 @@ import alerts
 import bitget_funding
 import breakout
 import sentiment
+import stocks
 import collector
 import funding_diff
 from engine import DemoFeed, Engine
@@ -188,45 +189,77 @@ class App:
 
     # ------------------------------------------------------------ 放量突破回测
     def _breakout_job(self):
-        """在线程里跑：拉 Bitget 成交额最大的合约的日线和 4 小时线（有缓存只补新的），回测两个周期。"""
+        """在线程里跑：Bitget 上有代币的美股，用真实美股日线（有缓存只补新的）回测放量突破。加密货币暂时不跑。"""
         bc = self.cfg.get("breakout", {})
-        res = {}
+        variants = [("zanger", "原版：3 倍量", {}), ("vol15", "量放宽到 1.5 倍", dict(vol_mult=1.5)),
+                    ("novol", "不看成交量", dict(vol_mult=0.0)),
+                    ("regime", f"原版 + 只在大盘（{stocks.MARKET}）上涨时做", dict(regime=True))]
+        params = dict(fee_bps=bc.get("fee_bps_rt", 20.0), slip_bps=bc.get("slip_bps", 5.0))
         if self.args.demo:
-            for g, d in (("1D", 730), ("4H", 365)):
-                res[g] = breakout.run_all(breakout.demo(g, d), g)
-                res[g]["verdict"] = breakout.verdict(res[g])
-            return res
-        raw = bitget_funding.fetch_ranking_raw()
-        skip = {"USDC", "USDE", "FDUSD", "DAI", "TUSD", "PAXG", "XAUT"}
-        syms = [r["symbol"] for r in sorted(raw, key=lambda r: -r["volume_usd"]) if r["symbol"] not in skip][:bc.get("top_symbols", 60)]
-        if "BTC" not in syms:
-            syms.append("BTC")
-        cdir = os.path.join(self.data_dir, "candles_bitget")
-        os.makedirs(cdir, exist_ok=True)
-        for g, d in (("1D", bc.get("days_1d", 730)), ("4H", bc.get("days_4h", 365))):
-            data = {}
-            for k, sym in enumerate(syms):
-                self.bo["progress"] = f"拉取 {g} K 线：{sym}（{k + 1}/{len(syms)}）"
-                path = os.path.join(cdir, f"{sym}_{g}.json")
-                try:
-                    with open(path) as f:
-                        cache = [tuple(c) for c in json.load(f)]
-                except (OSError, ValueError):
-                    cache = None
-                try:
-                    cs = breakout.fetch_candles(sym, g, d, cache)
-                except Exception as ex:
-                    log.warning("放量突破：%s %s K 线拉取失败：%s", sym, g, ex)
-                    cs = cache or []
+            data, tokens = stocks.demo()
+            checked = True
+        else:
+            universe = list(dict.fromkeys(bc.get("stocks") or stocks.UNIVERSE))
+            self.bo["progress"] = "核对 Bitget 上有哪些美股代币…"
+            tokens = stocks.bitget_tokens(universe)
+            checked = tokens is not None
+            if not checked:                      # 拿不到 Bitget 列表：先用整个候选名单，页面上会标出来
+                tokens = {t: [] for t in universe}
+            todo = sorted(tokens) + ([stocks.MARKET] if stocks.MARKET not in tokens else [])
+            cdir = os.path.join(self.data_dir, "stocks_daily")
+            os.makedirs(cdir, exist_ok=True)
+            data, years = {}, bc.get("years", 10)
+            for k, t in enumerate(todo):
+                self.bo["progress"] = f"拉取美股日线：{t}（{k + 1}/{len(todo)}）"
+                path = os.path.join(cdir, f"{t}.json")
+                fresh = os.path.exists(path) and time.time() - os.path.getmtime(path) < 12 * 3600
+                cs = None
+                if fresh:
+                    try:
+                        with open(path) as f:
+                            cs = [tuple(c) for c in json.load(f)]
+                    except (OSError, ValueError):
+                        cs = None
+                if cs is None:
+                    try:
+                        cs = stocks.fetch_daily(t, years)
+                        with open(path + ".tmp", "w") as f:
+                            json.dump(cs, f)
+                        os.replace(path + ".tmp", path)
+                    except Exception as ex:
+                        log.warning("放量突破：%s 日线拉取失败：%s", t, ex)
+                        try:
+                            with open(path) as f:
+                                cs = [tuple(c) for c in json.load(f)]
+                        except (OSError, ValueError):
+                            cs = []
+                    time.sleep(0.4)
                 if cs:
-                    with open(path + ".tmp", "w") as f:
-                        json.dump(cs, f)
-                    os.replace(path + ".tmp", path)
-                    data[sym] = cs
-            self.bo["progress"] = f"回测 {g}…"
-            res[g] = breakout.run_all(data, g)
-            res[g]["verdict"] = breakout.verdict(res[g])
-        return res
+                    data[t] = cs
+        self.bo["progress"] = "回测中…"
+        market = data.get(stocks.MARKET)
+        trade = {t: cs for t, cs in data.items() if t in tokens}
+        r = self._run_with_market(trade, market, params, variants)
+        r["verdict"] = breakout.verdict(r)
+        r["tokens"] = {t: tokens.get(t, []) for t in trade}
+        r["tokens_checked"] = checked
+        r["missing"] = sorted(t for t in tokens if t not in data)
+        return {"1D": r}
+
+    def _run_with_market(self, trade, market, params, variants):
+        """大盘指数不在交易名单里时：只用来判断大盘，不参与交易。"""
+        reg = breakout.btc_regime(market, 50)
+        p0 = dict(breakout.BASE, **params)
+        out, trades = [], {}
+        for key, name, over in variants:
+            p = dict(p0, **over)
+            tr = [x for sym, cs in trade.items() for x in breakout.run_symbol(sym, cs, p, reg, stocks.quad_witching)]
+            trades[key] = sorted(tr, key=lambda t: -t["entry_t"])
+            out.append(dict(key=key, name=name, gran="1D", params={k: p[k] for k in ("vol_mult", "regime")}, **breakout.stats(tr)))
+        scan = [x for x in (breakout.scan_now(s, cs, p0) for s, cs in trade.items()) if x]
+        scan.sort(key=lambda x: (x["status"] != "放量突破", abs(x["dist_pct"])))
+        span = [min((cs[0][0] for cs in trade.values() if cs), default=None), max((cs[-1][0] for cs in trade.values() if cs), default=None)]
+        return dict(variants=out, trades=trades, scan=scan, span=span, n_symbols=len(trade), params=p0)
 
     async def _run_breakout(self):
         loop = asyncio.get_running_loop()
@@ -236,7 +269,7 @@ class App:
             self.bo.update(result=res, finished=time.time(), state="done", progress="")
             if not self.args.demo:
                 with open(os.path.join(self.data_dir, "breakout.json.tmp"), "w") as f:
-                    json.dump(dict(result=res, finished=self.bo["finished"]), f)
+                    json.dump(dict(result=res, finished=self.bo["finished"], kind="stocks"), f)
                 os.replace(os.path.join(self.data_dir, "breakout.json.tmp"), os.path.join(self.data_dir, "breakout.json"))
             log.info("放量突破回测完成")
         except Exception as ex:
@@ -247,7 +280,8 @@ class App:
         try:
             with open(os.path.join(self.data_dir, "breakout.json")) as f:
                 saved = json.load(f)
-            self.bo.update(result=saved["result"], finished=saved["finished"], state="done")
+            if saved.get("kind") == "stocks":            # 旧版本存的是加密货币的结果，不再使用
+                self.bo.update(result=saved["result"], finished=saved["finished"], state="done")
         except (OSError, ValueError, KeyError):
             pass
         await asyncio.sleep(3 if self.args.demo else 60)
@@ -523,7 +557,7 @@ DEFAULTS = {
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
     "sentiment": {"taker_bps": 6},
-    "breakout": {"top_symbols": 60, "days_1d": 730, "days_4h": 365},
+    "breakout": {"years": 10, "fee_bps_rt": 20, "slip_bps": 5, "stocks": []},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 

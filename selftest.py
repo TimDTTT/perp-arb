@@ -742,6 +742,26 @@ def test_breakout():
     # 改未来的数据不应该影响之前的信号（没有偷看未来）
     cs5 = list(cs4); cs5[30] = bar(30, 103, 200, 1, 150, 99999)
     assert bo.run_symbol("X", cs5, p)[0]["entry_t"] == t4["entry_t"]
+    import stocks, datetime as dt
+    assert stocks.quad_witching(stocks._day_ms(dt.date(2025, 12, 19))) and not stocks.quad_witching(stocks._day_ms(dt.date(2025, 12, 12)))
+    # 季度交割日那天的放量不算
+    assert bo.run_symbol("X", cs, p, skip_day=lambda t: t == 25 * D) == []
+    # 美股日线：去掉还没收盘的当天
+    today = dt.datetime(2026, 12, 22, 15, 0, tzinfo=dt.timezone.utc)
+    fake = [(stocks._day_ms(dt.date(2026, 12, d)), 1, 1, 1, 1, 1) for d in (18, 19, 22)] * 25
+    orig = stocks._from_yahoo
+    stocks._from_yahoo = lambda t, y: fake
+    try:
+        got = stocks.fetch_daily("X", now=today)
+    finally:
+        stocks._from_yahoo = orig
+    assert got[-1][0] == stocks._day_ms(dt.date(2026, 12, 19)), got[-3:]
+    stocks._from_yahoo = lambda t, y: fake
+    try:
+        got2 = stocks.fetch_daily("X", now=dt.datetime(2026, 12, 22, 22, 0, tzinfo=dt.timezone.utc))
+    finally:
+        stocks._from_yahoo = orig
+    assert got2[-1][0] == stocks._day_ms(dt.date(2026, 12, 22)), "收盘后当天这根应该保留"
     r = bo.run_all(bo.demo("1D", 400, n_sym=8), "1D")
     assert len(r["variants"]) == 4 and r["scan"] and isinstance(bo.verdict(r), str)
     print("ok  放量突破回测：买点、不追高、跌回阻力线、分批卖、不偷看未来")

@@ -66,8 +66,8 @@ def _ma(xs, i, n):
     return sum(xs[i - n + 1:i + 1]) / n if i + 1 >= n else None
 
 
-def run_symbol(sym, cs, p, regime_ok=None):
-    """regime_ok(ts) -> bool，用于"只在 BTC 上涨时做"。返回交易列表。"""
+def run_symbol(sym, cs, p, regime_ok=None, skip_day=None):
+    """regime_ok(ts) -> bool，用于"只在大盘上涨时做"；skip_day(ts) -> True 的那天放量不算（如季度交割日）。返回交易列表。"""
     o = [c[1] for c in cs]; h = [c[2] for c in cs]; l = [c[3] for c in cs]; cl = [c[4] for c in cs]; v = [c[5] for c in cs]
     n, L = len(cs), max(p["base_len"], p["vol_len"], p["trail_ma"])
     slip, trades, i = p["slip_bps"] / 1e4, [], L
@@ -77,7 +77,8 @@ def run_symbol(sym, cs, p, regime_ok=None):
         avgv = sum(v[i - p["vol_len"]:i]) / p["vol_len"]
         sig = (cl[i] > pivot and cl[i - 1] <= pivot and avgv > 0 and v[i] >= p["vol_mult"] * avgv
                and (pivot - lowb) / pivot <= p["base_max_range"] and cl[i] <= pivot * (1 + p["max_chase"])
-               and (not p["regime"] or (regime_ok and regime_ok(cs[i][0]))))
+               and (not p["regime"] or (regime_ok and regime_ok(cs[i][0])))
+               and not (skip_day and skip_day(cs[i][0])))
         if not sig or not (pivot < o[i + 1] <= pivot * (1 + p["max_chase"])):
             i += 1
             continue
@@ -179,17 +180,16 @@ def scan_now(sym, cs, p):
                 status=status)
 
 
-def run_all(data, gran, params=None):
+def run_all(data, gran, params=None, regime_sym="BTC", regime_ma=None, skip_day=None, variants=None):
     """data: {sym: candles}。返回 {variants:[...], trades:{key:[...]}, scan:[...]}"""
     p0 = dict(BASE, **(params or {}))
-    btc = data.get("BTC")
-    reg = btc_regime(btc, 50 if gran == "1D" else 300)
+    reg = btc_regime(data.get(regime_sym), regime_ma or (50 if gran == "1D" else 300))
     out, trades = [], {}
-    for key, name, over in VARIANTS:
+    for key, name, over in (variants or VARIANTS):
         p = dict(p0, **over)
         tr = []
         for sym, cs in data.items():
-            tr += run_symbol(sym, cs, p, reg)
+            tr += run_symbol(sym, cs, p, reg, skip_day)
         trades[key] = sorted(tr, key=lambda t: -t["entry_t"])
         s = stats(tr)
         out.append(dict(key=key, name=name, gran=gran, params={k: p[k] for k in ("vol_mult", "regime")}, **s))
