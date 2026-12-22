@@ -98,7 +98,8 @@
     "years": 10,
     "fee_bps_rt": 20,
     "slip_bps": 5,
-    "stocks": []
+    "stocks": [],
+    "slots": 5
   },
   "sentiment": {
     "taker_bps": 6

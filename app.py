@@ -205,7 +205,7 @@ class App:
             checked = tokens is not None
             if not checked:                      # 拿不到 Bitget 列表：先用整个候选名单，页面上会标出来
                 tokens = {t: [] for t in universe}
-            todo = sorted(tokens) + ([stocks.MARKET] if stocks.MARKET not in tokens else [])
+            todo = sorted(tokens) + [b for b in (stocks.MARKET, "QQQ") if b not in tokens]
             cdir = os.path.join(self.data_dir, "stocks_daily")
             os.makedirs(cdir, exist_ok=True)
             data, years = {}, bc.get("years", 10)
@@ -240,7 +240,25 @@ class App:
         market = data.get(stocks.MARKET)
         trade = {t: cs for t, cs in data.items() if t in tokens}
         r = self._run_with_market(trade, market, params, variants)
+        # 账户模拟 + 同期基准（从 SPY 第 21 个交易日开始，前 20 天要用来算阻力线和平均量）
+        self.bo["progress"] = "账户模拟…"
+        cal_src = market or max(trade.values(), key=len)
+        calendar = [c[0] for c in cal_src][20:]
+        slots = bc.get("slots", 5)
+        r["accounts"] = {}
+        for v in r["variants"]:
+            a = breakout.account_sim(r["trades"][v["key"]], trade, calendar, slots)
+            if a:
+                a["slots"] = slots
+                r["accounts"][v["key"]] = a
+        r["bench"] = breakout.benchmarks(data, list(trade), calendar)
+        r["slots"] = slots
+        ok, txt = breakout.verdict_account(r["accounts"].get("zanger"), r["bench"])
+        r["verdict_account"] = txt
+        r["beats_hold"] = ok
         r["verdict"] = breakout.verdict(r)
+        if r.get("beats_hold") is False and r["verdict"].startswith("值得"):   # 每笔赚钱但不如直接持有
+            r["verdict"] = "不建议用：" + r["verdict"].split("：", 1)[1]
         r["tokens"] = {t: tokens.get(t, []) for t in trade}
         r["tokens_checked"] = checked
         r["missing"] = sorted(t for t in tokens if t not in data)
@@ -557,7 +575,7 @@ DEFAULTS = {
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
     "sentiment": {"taker_bps": 6},
-    "breakout": {"years": 10, "fee_bps_rt": 20, "slip_bps": 5, "stocks": []},
+    "breakout": {"years": 10, "fee_bps_rt": 20, "slip_bps": 5, "stocks": [], "slots": 5},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
 

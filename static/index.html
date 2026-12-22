@@ -314,9 +314,14 @@
     <div class="verdict" id="boVerdict" style="margin:0 0 14px"></div>
     <div class="banner" id="boWarn" style="display:none;margin:0 0 14px;border-radius:9px"></div>
     <div class="tiles" id="boTiles"></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">四种规则对比<span class="s">点一行，下面的图和交易记录切换到这一种 · 收益都是每笔 1 倍、扣过手续费和滑点</span></h2><table>
+    <div class="card panel"><h2>账户模拟 vs 直接持有<span class="s" id="boAccS">10 万美元起 · 最多同时拿 5 只，每只用总资产的 1/5 · 没有信号时现金闲着</span></h2>
+      <div class="legend2" id="boAccLeg"></div><div id="boAccChart"></div></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">账户层面的对比<span class="s">同一段时间 · 点策略那几行可以切换曲线</span></h2><table>
+      <thead><tr><th>方式</th><th>年化</th><th>总收益</th><th>最大回撤<span class="s">账户真实回撤</span></th><th>期末资金<span class="s">美元，10 万起</span></th><th>平均仓位<span class="s">资金用了多少</span></th><th>买了 / 没仓位跳过</th></tr></thead>
+      <tbody id="boAcc"></tbody></table></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">四种规则对比（按每笔交易）<span class="s">点一行，下面的图和交易记录切换到这一种 · 收益都是每笔 1 倍、扣过手续费和滑点</span></h2><table>
       <thead><tr><th>规则</th><th>交易次数</th><th>胜率</th><th>每笔平均</th><th>中位数</th><th>赚的平均</th><th>亏的平均</th><th>盈亏比<span class="s">总赚 ÷ 总亏</span></th>
-        <th>累计<span class="s">每笔相加，%</span></th><th>最大回撤<span class="s">%</span></th><th>最长连亏</th><th>前一半 / 后一半<span class="s">每笔平均</span></th></tr></thead>
+        <th>累计<span class="s">每笔相加，%</span></th><th>累计回撤<span class="s">每笔 1 份相加，不是账户</span></th><th>最长连亏</th><th>前一半 / 后一半<span class="s">每笔平均</span></th></tr></thead>
       <tbody id="boVar"></tbody></table></div>
     <div class="bgcols">
       <div class="card panel"><h2 id="boCurveT">累计收益<span class="s">每笔 1 份、按平仓时间相加，% · 不是账户收益（多笔会同时持仓）</span></h2><div id="boCurve"></div></div>
@@ -1012,13 +1017,17 @@ function renderBreakout() {
   if (R.missing && R.missing.length) warn.push(`这些股票日线没拉到，没算进去：${R.missing.join("、")}`);
   if (R.tokens_checked === false || (R.missing && R.missing.length)) { $("boWarn").textContent = warn.join("；"); $("boWarn").style.display = "block"; }
   else $("boWarn").style.display = "none";
-  $("boVerdict").innerHTML = `<b style="color:${good ? "var(--pos-ink)" : "var(--neg-ink)"}">${good ? "值得继续观察" : "不建议用"}</b><br>${esc((R.verdict || "").replace(/^[^：]+：/, ""))}`;
+  $("boVerdict").innerHTML = `<b style="color:${good ? "var(--pos-ink)" : "var(--neg-ink)"}">${good ? "值得继续观察" : "不建议用"}</b>` +
+    (R.verdict_account ? `<br><b style="color:var(--ink);font-weight:500">账户：</b>${esc(R.verdict_account)}` : "") +
+    `<br><b style="color:var(--ink);font-weight:500">每笔：</b>${esc((R.verdict || "").replace(/^[^：]+：/, ""))}`;
   const span = R.span && R.span[0] ? `${new Date(R.span[0]).toLocaleDateString("zh-CN")} ～ ${new Date(R.span[1]).toLocaleDateString("zh-CN")}` : "";
+  const AC = R.accounts || {}, BE = R.bench || {}, za = AC.zanger || {}, eqb = BE.equal || {}, spyb = BE.SPY || {};
+  const cg = v => isNum(v) ? fmt(v, 1, true) + "%" : "—";
   $("boTiles").innerHTML = [
-    ["原版交易次数", z.n ?? 0, `${R.n_symbols} 只美股 / ETF · ${span}`, ""],
-    ["胜率", isNum(z.win) ? fmt(z.win * 100, 0) + "%" : "—", "赚钱的笔数占比", ""],
-    ["每笔平均（扣费后）", isNum(z.mean) ? fmt(z.mean, 2, true) + "%" : "—", `赚的 ${fmt(z.avg_win, 1, true)}% · 亏的 ${fmt(z.avg_loss, 1, true)}%`, cls(z.mean)],
-    ["最大回撤", isNum(z.maxdd) ? fmt(z.maxdd, 1) + "%" : "—", `最长连亏 ${z.max_losing_streak ?? "—"} 笔`, isNum(z.maxdd) && z.maxdd < 0 ? "neg" : ""],
+    ["账户年化（原版）", cg(za.cagr_pct), `最大回撤 ${isNum(za.maxdd_pct) ? fmt(za.maxdd_pct, 1) + "%" : "—"} · 平均只用了 ${isNum(za.exposure_pct) ? fmt(za.exposure_pct, 0) : "—"}% 的钱`, cls(za.cagr_pct)],
+    ["平均持有这些股票", cg(eqb.cagr_pct), `年化 · 最大回撤 ${isNum(eqb.maxdd_pct) ? fmt(eqb.maxdd_pct, 1) + "%" : "—"}`, cls(eqb.cagr_pct)],
+    ["一直拿着 SPY", cg(spyb.cagr_pct), `年化 · 最大回撤 ${isNum(spyb.maxdd_pct) ? fmt(spyb.maxdd_pct, 1) + "%" : "—"}`, cls(spyb.cagr_pct)],
+    ["每笔平均（扣费后）", isNum(z.mean) ? fmt(z.mean, 2, true) + "%" : "—", `${z.n ?? 0} 笔 · 胜率 ${isNum(z.win) ? fmt(z.win * 100, 0) : "—"}% · ${R.n_symbols} 只 · ${span}`, cls(z.mean)],
   ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--series)", "#9864ff", "var(--pos)", "var(--neg)"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
   const pc = (v, d = 2) => isNum(v) ? `<td class="${cls(v)}">${fmt(v, d, true)}%</td>` : "<td>—</td>";
   $("boVar").innerHTML = V.map(v => `<tr class="${v.key === sel.key ? "sel" : ""}" data-k="${v.key}">
@@ -1027,6 +1036,23 @@ function renderBreakout() {
       ${pc(v.total, 0)}${pc(v.maxdd, 0)}<td>${v.max_losing_streak ?? "—"}</td>
       <td><span class="${cls(v.first_half)}">${isNum(v.first_half) ? fmt(v.first_half, 2, true) : "—"}</span> / <span class="${cls(v.second_half)}">${isNum(v.second_half) ? fmt(v.second_half, 2, true) : "—"}</span></td></tr>`).join("");
   $("boVar").querySelectorAll("tr").forEach(tr => tr.onclick = () => { boKey = tr.dataset.k; renderBreakout(); });
+  const selA = AC[sel.key];
+  const BC = { equal: "#f5b83d", SPY: "#9864ff", QQQ: "#8193ad" };
+  const accRow = (name, x, key, isStrat) => x ? `<tr ${isStrat ? `data-k="${key}" style="cursor:pointer" class="${key === sel.key ? "sel" : ""}"` : ""}>
+      <td style="text-align:left">${isStrat ? "<b>" + esc(name) + "</b>" : `<span style="color:${BC[key]}">●</span> ${esc(name)}`}</td>
+      <td class="${cls(x.cagr_pct)}"><b>${cg(x.cagr_pct)}</b></td><td class="${cls(x.total_pct)}">${cg(x.total_pct)}</td>
+      <td class="neg">${isNum(x.maxdd_pct) ? fmt(x.maxdd_pct, 1) + "%" : "—"}</td><td>${fmt(x.final, 0)}</td>
+      <td>${isNum(x.exposure_pct) ? fmt(x.exposure_pct, 0) + "%" : '<span class="muted">100%</span>'}</td>
+      <td>${isStrat ? `${x.taken} / ${x.skipped}` : '<span class="muted">—</span>'}</td></tr>` : "";
+  $("boAcc").innerHTML = V.map(v => accRow("策略：" + v.name, AC[v.key], v.key, true)).join("") +
+    ["equal", "SPY", "QQQ"].map(k => accRow((BE[k] || {}).name, BE[k], k, false)).join("") || `<tr><td colspan="7" class="empty">没有账户模拟结果（重新回测一次即可）</td></tr>`;
+  $("boAcc").querySelectorAll("tr[data-k]").forEach(tr => tr.onclick = () => { boKey = tr.dataset.k; renderBreakout(); });
+  $("boAccS").textContent = `10 万美元起 · 最多同时拿 ${R.slots || 5} 只，每只用总资产的 1/${R.slots || 5} · 没有信号时现金闲着`;
+  const pctC = c => c ? c.filter((_, i) => i % 3 === 0 || i === c.length - 1).map(p => [p[0], (p[1] / 1000 - 100)]) : [];
+  const ser = [{ name: "策略：" + sel.name, color: C.series, pts: pctC(selA && selA.curve), width: 2.4 }]
+    .concat(["equal", "SPY", "QQQ"].filter(k => BE[k]).map(k => ({ name: BE[k].name, color: BC[k], pts: pctC(BE[k].curve), width: 1.5, glow: false })));
+  $("boAccLeg").innerHTML = ser.map(x => `<span><i style="background:${x.color}"></i>${esc(x.name)}</span>`).join("");
+  tsLines($("boAccChart"), ser, { zero: true, height: 300, xfmt: v => new Date(v).toISOString().slice(0, 10), yfmt: v => fmt(v, 0, true) + "%", empty: "没有账户模拟结果（重新回测一次即可）" });
   $("boCurveT").firstChild.textContent = `累计收益 · ${sel.name}`;
   const cv = sel.curve || [];
   lineChart($("boCurve"), { xs: cv.map(p => p[0]), ys: cv.map(p => p[1]), area: true, zero: true, height: 240, padR: 70,
@@ -1063,7 +1089,7 @@ function tsLines(el, series, opt = {}) {
   let g = `<defs><filter id="tsg" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`;
   niceTicks(lo, hi).forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${padL - 8}" y="${Y(v) + 4}" text-anchor="end">${yf(v)}</text>`);
   const nX = Math.max(2, Math.floor((W - padL - padR) / 150));
-  for (let k = 0; k <= nX; k++) { const v = x0 + (x1 - x0) * k / nX; g += `<text x="${X(v)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === nX ? "end" : "middle"}">${dtm(v)}</text>`; }
+  for (let k = 0; k <= nX; k++) { const v = x0 + (x1 - x0) * k / nX; g += `<text x="${X(v)}" y="${H - 6}" text-anchor="${k === 0 ? "start" : k === nX ? "end" : "middle"}">${(opt.xfmt || dtm)(v)}</text>`; }
   if (opt.zero) g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(0)}" y2="${Y(0)}" stroke="${C.axis}"/>`;
   series.forEach(s => {
     if (!s.pts.length) return;
@@ -1075,7 +1101,7 @@ function tsLines(el, series, opt = {}) {
   svg.onmousemove = e => {
     const r = svg.getBoundingClientRect(), xv = x0 + (e.clientX - r.left - padL) / (W - padL - padR) * (x1 - x0);
     cx.setAttribute("x1", X(xv)); cx.setAttribute("x2", X(xv)); cx.setAttribute("visibility", "visible");
-    showTip(dtm(xv) + series.map(s => {
+    showTip((opt.xfmt || dtm)(xv) + series.map(s => {
       if (!s.pts.length) return "";
       let b = s.pts[0]; for (const p of s.pts) { if (p[0] <= xv) b = p; else break; }
       return `<br><span style="color:${s.color}">●</span> ${s.name}：${yf(b[1])}`;

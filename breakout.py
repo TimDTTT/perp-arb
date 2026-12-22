@@ -249,3 +249,117 @@ def demo(gran, days, n_sym=30, seed=11):
             cs.append((t, o, hi, lo, p, vol0 * vm * math.exp(rng.gauss(0, 0.35))))
         out[s] = cs
     return out
+
+
+# ---------------------------------------------------------------- 账户模拟（真实资金曲线）和基准对比
+def _cagr(v0, v1, days):
+    return ((v1 / v0) ** (365.25 / days) - 1) * 100 if days > 30 and v0 > 0 and v1 > 0 else None
+
+
+def _curve_stats(curve, start_cash):
+    peak, dd = start_cash, 0.0
+    for _, v in curve:
+        peak = max(peak, v); dd = min(dd, v / peak - 1)
+    v1 = curve[-1][1]
+    days = (curve[-1][0] - curve[0][0]) / 86_400_000
+    return dict(final=round(v1), total_pct=round((v1 / start_cash - 1) * 100, 1),
+                cagr_pct=round(c, 1) if (c := _cagr(start_cash, v1, days)) is not None else None,
+                maxdd_pct=round(dd * 100, 1), years=round(days / 365.25, 1))
+
+
+def account_sim(trades, data, calendar, slots=5, start_cash=100_000.0):
+    """10 万美元，最多同时拿 slots 只，每只用开仓时总资产的 1/slots；同一天信号太多时先买放量倍数大的；
+    没有信号时现金闲着（不算利息）。每天收盘按收盘价估值。卖出按每笔回测收益（已含分批卖、手续费、滑点）结算。"""
+    closes = {s: {c[0]: c[4] for c in cs} for s, cs in data.items()}
+    by_entry, taken, skipped = {}, 0, 0
+    for t in trades:
+        by_entry.setdefault(t["entry_t"], []).append(t)
+    cash, held, curve, expo = start_cash, [], [], []
+    last_px = {}
+
+    def value():
+        return cash + sum(h["alloc"] * last_px.get(h["t"]["symbol"], h["t"]["entry"]) / h["t"]["entry"] for h in held)
+
+    def close_out(day, same_day):
+        nonlocal cash
+        keep = []
+        for h in held:
+            if h["t"]["exit_t"] == day and (h["day"] == day) == same_day:
+                cash += h["alloc"] * (1 + h["t"]["ret_pct"] / 100)
+            else:
+                keep.append(h)
+        held[:] = keep
+
+    for day in calendar:
+        close_out(day, False)                         # 之前买的，今天开盘卖
+        todays = sorted(by_entry.get(day, []), key=lambda t: -t["vol_x"])
+        for t in todays:
+            if len(held) >= slots:
+                skipped += 1
+                continue
+            alloc = min(value() / slots, cash)
+            if alloc <= 0:
+                skipped += 1
+                continue
+            cash -= alloc
+            held.append(dict(t=t, alloc=alloc, day=day))
+            last_px[t["symbol"]] = t["entry"]
+            taken += 1
+        close_out(day, True)                          # 当天买当天就止损的
+        for h in held:
+            px = closes.get(h["t"]["symbol"], {}).get(day)
+            if px:
+                last_px[h["t"]["symbol"]] = px
+        v = value()
+        curve.append([day, round(v, 2)])
+        expo.append(1 - cash / v if v > 0 else 0)
+    if not curve:
+        return None
+    s = _curve_stats(curve, start_cash)
+    s.update(taken=taken, skipped=skipped, exposure_pct=round(statistics.fmean(expo) * 100, 1), curve=curve)
+    return s
+
+
+def benchmarks(data, syms, calendar, start_cash=100_000.0, extra=("SPY", "QQQ")):
+    """同期基准：①这批股票等权持有（每天按当天有数据的股票平均涨跌）②SPY ③QQQ，都是一直拿着。"""
+    closes = {s: {c[0]: c[4] for c in cs} for s, cs in data.items()}
+    out = {}
+    v, prev, curve = start_cash, None, []
+    for day in calendar:
+        if prev is not None:
+            rs = [closes[s][day] / closes[s][prev] - 1 for s in syms if day in closes[s] and prev in closes[s]]
+            if rs:
+                v *= 1 + statistics.fmean(rs)
+        curve.append([day, round(v, 2)]); prev = day
+    if curve:
+        out["equal"] = dict(_curve_stats(curve, start_cash), name="平均持有这些股票", curve=curve)
+    for b in extra:
+        cb = closes.get(b)
+        if not cb:
+            continue
+        days = [d for d in calendar if d in cb]
+        if len(days) < 2:
+            continue
+        p0 = cb[days[0]]
+        curve = [[d, round(start_cash * cb[d] / p0, 2)] for d in days]
+        out[b] = dict(_curve_stats(curve, start_cash), name=f"一直拿着 {b}", curve=curve)
+    return out
+
+
+def verdict_account(acc, bench):
+    """账户层面：和"平均持有这些股票"、SPY 比。"""
+    if not acc or acc.get("cagr_pct") is None:
+        return None, "账户模拟没有结果"
+    eq, spy = bench.get("equal", {}), bench.get("SPY", {})
+    a, d = acc["cagr_pct"], acc["maxdd_pct"]
+    parts = [f"账户模拟（最多同时 {acc['slots']} 只）年化 {a:+.1f}%、最大回撤 {d:.1f}%"]
+    beat = True
+    for b in (eq, spy):
+        if b.get("cagr_pct") is None:
+            continue
+        parts.append(f"{b['name']}：年化 {b['cagr_pct']:+.1f}%、最大回撤 {b['maxdd_pct']:.1f}%")
+        better_ret = a >= b["cagr_pct"]
+        safer = d > b["maxdd_pct"] * 0.5 and a >= b["cagr_pct"] * 0.8     # 回撤不到一半、收益差不多
+        if not (better_ret or safer):
+            beat = False
+    return beat, "；".join(parts) + (" → 跑赢了直接持有" if beat else " → 不如直接持有")

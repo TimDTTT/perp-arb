@@ -762,6 +762,17 @@ def test_breakout():
     finally:
         stocks._from_yahoo = orig
     assert got2[-1][0] == stocks._day_ms(dt.date(2026, 12, 22)), "收盘后当天这根应该保留"
+    # 账户模拟：两笔交易同一天买入，只有 1 个仓位 → 买放量更大的那笔，另一笔跳过
+    cal = [k * D for k in range(10)]
+    t1 = dict(symbol="A", entry_t=2 * D, exit_t=5 * D, entry=10.0, ret_pct=10.0, vol_x=3.5)
+    t2 = dict(symbol="B", entry_t=2 * D, exit_t=4 * D, entry=10.0, ret_pct=-5.0, vol_x=5.0)
+    px = {"A": [(k * D, 10, 10, 10, 10, 1) for k in range(10)], "B": [(k * D, 10, 10, 10, 10, 1) for k in range(10)]}
+    acc = bo.account_sim([t1, t2], px, cal, slots=1, start_cash=1000)
+    assert acc["taken"] == 1 and acc["skipped"] == 1 and abs(acc["curve"][-1][1] - 950) < 1e-6, acc
+    acc2 = bo.account_sim([t1, t2], px, cal, slots=2, start_cash=1000)
+    assert acc2["taken"] == 2 and abs(acc2["curve"][-1][1] - (500 * 1.1 + 500 * 0.95)) < 1e-6
+    be = bo.benchmarks({"A": px["A"], "SPY": [(k * D, 1, 1, 1, 100 + k, 1) for k in range(10)]}, ["A"], cal)
+    assert be["equal"]["total_pct"] == 0 and abs(be["SPY"]["total_pct"] - 9.0) < 1e-9
     r = bo.run_all(bo.demo("1D", 400, n_sym=8), "1D")
     assert len(r["variants"]) == 4 and r["scan"] and isinstance(bo.verdict(r), str)
     print("ok  放量突破回测：买点、不追高、跌回阻力线、分批卖、不偷看未来")
