@@ -810,6 +810,32 @@ def test_sentiment():
     print("ok  BTC 情绪反转模拟盘：信号、调仓、手续费、资金费、回放")
 
 
+def test_predict15():
+    import predict15 as p
+    assert p.prob_up(100, 100, 0.001, 10) == 0.5 and p.prob_up(100, 101, 0.001, 0) == 1.0 and p.prob_up(100, 99, 0.001, 0) == 0.0
+    assert p.prob_up(100, 100.1, 0.001, 2) > p.prob_up(100, 100.1, 0.001, 12) > 0.5, "领先相同，剩余时间越少越有把握"
+    cfg = dict(stake=50.0, start_cash=2000.0, min_edge=0.05, min_left=2.0, max_left=12.0, fee_pct=2.0)
+    rs, now = 0, 5 * p.M                                   # 还剩 10 分钟
+    mkt = dict(up=(0.50, 1000), down=(0.52, 1000))
+    b = p.new_book()
+    assert not p.maybe_enter(b, now, rs, 100, 101, 0.54, mkt, cfg), "只便宜 4 个点不买"
+    assert not p.maybe_enter(b, 14 * p.M, rs, 100, 101, 0.70, mkt, cfg), "只剩 1 分钟不买"
+    assert not p.maybe_enter(b, now, rs, 100, 101, 0.70, None, cfg), "没有市场价格不买"
+    assert not p.maybe_enter(b, now, rs, 100, 101, 0.70, dict(up=(0.50, 10), down=(0.52, 10)), cfg), "量不够不买"
+    assert p.maybe_enter(b, now, rs, 100, 101, 0.70, mkt, cfg) and b["open"]["side"] == "up" and b["cash"] == 1950
+    assert not p.maybe_enter(b, now, rs, 100, 101, 0.70, mkt, cfg), "每场最多一笔"
+    assert p.settle(b, rs, 100, 100, p.ROUND) and abs(b["trades"][0]["pnl"] - 48) < 1e-9, "平价算涨赢：49/0.5 − 50"
+    b2 = p.new_book()
+    assert p.maybe_enter(b2, now, rs, 100, 99, 0.30, mkt, cfg) and b2["open"]["side"] == "down"
+    p.settle(b2, rs, 100, 101, p.ROUND)
+    assert b2["cash"] == 1950 and b2["trades"][0]["pnl"] == -50
+    c = p.calibrate(p.demo_candles(20 * 1440, 1))
+    assert c["rounds"] > 1500 and all(abs(x["pred"] - x["actual"]) < 7 for x in c["calibration"]), c["calibration"]
+    sn = p.snapshot_stats([dict(round=1, k=5, prob=0.9, up=0.6, down=0.42, result="涨")])
+    assert sn["brier_model"] < sn["brier_market"]
+    print("ok  BTC 15 分钟预测：概率、入场条件、结算、校准")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -834,4 +860,5 @@ if __name__ == "__main__":
     test_bitget_funding()
     test_breakout()
     test_sentiment()
+    test_predict15()
     print("全部通过")

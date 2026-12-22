@@ -183,6 +183,7 @@
     <button data-t="bitget">Bitget 资金费</button>
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
+    <button data-t="p15">BTC 15分钟</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -376,6 +377,28 @@
     </div>
   </section>
 
+  <!-- ======================= BTC 15 分钟涨跌预测 ======================= -->
+  <section id="p15">
+    <div class="sub">BTC 15 分钟涨跌预测市场的模拟盘：每 15 分钟一场，模型算上涨概率，和 Polymarket 上的真实买入价比，便宜才买，持有到结算。只模拟，不下单。</div>
+    <div class="verdict" id="pqVerdict" style="margin:0 0 14px"></div>
+    <div class="bgcols">
+      <div class="card panel" id="pqNow"></div>
+      <div class="card panel"><h2>模型准不准<span class="s" id="pqCalS">历史检验：模型说 x% 的时候，实际涨了多少</span></h2><div id="pqCal"></div></div>
+    </div>
+    <div class="tiles" id="pqTiles"></div>
+    <div class="card panel"><h2>模拟资金<span class="s">起始 2,000 U，每笔 50 U，持有到结算</span></h2><div id="pqCurve"></div></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">模拟交易记录<span class="s">最近 40 笔</span></h2><table>
+      <thead><tr><th>场次</th><th class="l">买</th><th>买入价<span class="s">= 市场认为的概率</span></th><th>模型概率</th><th>便宜了</th><th>还剩<span class="s">分钟</span></th><th>开场价</th><th>结束价</th><th class="l">结果</th><th>盈亏<span class="s">U，含手续费</span></th></tr></thead>
+      <tbody id="pqTr"></tbody></table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <b style="color:var(--ink);font-weight:500">这类市场怎么玩：</b>每 15 分钟一场，结束价 ≥ 开场价算"涨"赢。买"涨"的价格就是市场认为会涨的概率，比如 0.62 U 一份，赢了拿 1 U，输了归零。
+      <br><b style="color:var(--ink);font-weight:500">模型：</b>用最近 240 根 1 分钟 K 线算平时每分钟波动多大，再看现在比开场价领先多少、还剩几分钟，算出最后收在开场价上方的概率。
+      <br><b style="color:var(--ink);font-weight:500">什么时候买：</b>还剩 2～12 分钟、模型概率比买入价高出 5 个百分点以上、卖一档的量够，才买 50 U；每场最多一笔，持有到结算。手续费按 1.5% 估算。
+      <br><b style="color:var(--ink);font-weight:500">真正的关键：</b>胜率高没有意义，买 0.8 的大热门，赢了只赚 0.2、输了亏 0.8。能不能赚钱只看一件事——<b style="color:var(--ink)">模型算的概率比市场价格更准</b>。上面"模型 vs 市场"那一栏就是在实时比这个：分数越低越准。
+      <br><b style="color:var(--ink);font-weight:500">数据：</b>价格用 Bitget BTCUSDT；市场价格读 Polymarket 公开的盘口（同类市场，Predict.fun 需要账号才能读）。官方结算用 Chainlink 的价格，和 Bitget 极少数时候会差一点。
+    </div>
+  </section>
+
   <!-- ======================= 回测 ======================= -->
   <section id="backtest">
     <div class="row">
@@ -511,6 +534,7 @@ function go(t) {
   if (t === "bitget") refreshBitget(true);
   if (t === "breakout") refreshBreakout(true);
   if (t === "senti") refreshSenti(true);
+  if (t === "p15") refreshP15(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -1160,6 +1184,76 @@ function renderSenti() {
   } else { $("seRpSum").textContent = "正在准备回放…"; $("seRp").innerHTML = ""; }
 }
 
+// ------------------------------------------------------------ BTC 15 分钟预测模拟盘
+let PQ = null, pqLast = 0;
+async function refreshP15(force) {
+  if (!force && Date.now() - pqLast < 10000) return;
+  pqLast = Date.now();
+  PQ = await api("/api/predict15");
+  renderP15();
+}
+function calChart(el, cal) {
+  const W = el.clientWidth || 500, H = 250, padL = 44, padR = 12, padT = 12, padB = 30;
+  const pts = (cal || []).filter(c => c.n > 0);
+  if (!pts.length) { el.innerHTML = `<div class="empty">正在用 Bitget 两周的 1 分钟 K 线做检验…</div>`; return; }
+  const X = v => padL + v / 100 * (W - padL - padR), Y = v => padT + (1 - v / 100) * (H - padT - padB);
+  let g = "";
+  [0, 25, 50, 75, 100].forEach(v => g += `<line x1="${padL}" x2="${W - padR}" y1="${Y(v)}" y2="${Y(v)}" stroke="${C.grid}"/><text x="${padL - 6}" y="${Y(v) + 4}" text-anchor="end">${v}%</text><text x="${X(v)}" y="${H - 10}" text-anchor="middle">${v}%</text>`);
+  g += `<line x1="${X(0)}" y1="${Y(0)}" x2="${X(100)}" y2="${Y(100)}" stroke="#f5b83d" stroke-dasharray="5 4"/><text x="${X(62)}" y="${Y(70)}" style="fill:#f5b83d">完全准的线</text>`;
+  g += `<polyline points="${pts.map(c => `${X(c.pred)},${Y(c.actual)}`).join(" ")}" fill="none" stroke="${C.series}" stroke-width="2"/>`;
+  pts.forEach((c, i) => g += `<g class="hb" data-i="${i}"><circle cx="${X(c.pred)}" cy="${Y(c.actual)}" r="${3 + Math.min(6, Math.sqrt(c.n) / 12)}" fill="${C.series}" stroke="${C.surface}" stroke-width="1.5"/></g>`);
+  el.innerHTML = `<svg width="${W}" height="${H}" style="display:block">${g}<text x="${W - padR}" y="${H - 1}" text-anchor="end" style="font-size:10.5px">← 模型说的概率 →</text></svg>`;
+  el.querySelectorAll(".hb").forEach(n => { const c = pts[+n.dataset.i]; n.onmousemove = e => showTip(`模型说 ${c.lo}～${c.hi}%（平均 ${fmt(c.pred, 1)}%）<br>实际涨了 ${fmt(c.actual, 1)}% · ${c.n} 次`, e); n.onmouseleave = hideTip; });
+}
+function renderP15() {
+  if (!PQ) return;
+  const N = PQ.now, st = PQ.stats || {}, lv = PQ.live || {}, cb = PQ.calib;
+  // 当前这一场
+  if (N) {
+    const m = N.market, left = Math.max(0, (N.round + 900000 - PQ.server_now) / 60000);
+    const lead = (N.p_now / N.p_start - 1) * 1e4;
+    const eu = m ? N.prob - m.up[0] : null, ed = m ? (1 - N.prob) - m.down[0] : null;
+    const bar = p => `<div style="height:10px;border-radius:5px;background:var(--neg);overflow:hidden;margin:6px 0 4px"><div style="height:100%;width:${p * 100}%;background:var(--pos)"></div></div>`;
+    $("pqNow").innerHTML = `<h2>这一场<span class="s">${tm(N.round).slice(0, 5)} ～ ${tm(N.round + 900000).slice(0, 5)} · 还剩 ${fmt(left, 1)} 分钟</span></h2>
+      <div style="display:flex;gap:28px;flex-wrap:wrap;font-size:13px;margin-bottom:8px">
+        <div><div class="muted">开场价</div><b style="font-family:var(--mono)">${fmt(N.p_start, 1)}</b></div>
+        <div><div class="muted">现在</div><b style="font-family:var(--mono)" class="${cls(lead)}">${fmt(N.p_now, 1)}</b> <span class="${cls(lead)}">${fmt(lead, 1, true)} bps</span></div>
+        <div><div class="muted">每分钟平时波动</div><b style="font-family:var(--mono)">${isNum(N.sigma) ? fmt(N.sigma * 1e4, 1) + " bps" : "—"}</b></div></div>
+      <div style="font-size:13px">模型：上涨概率 <b class="pos" style="font-size:20px">${fmt(N.prob * 100, 1)}%</b></div>${bar(N.prob)}
+      <div style="font-size:13px;margin-top:10px">${m ? `Polymarket 买入价：涨 <b>${fmt(m.up[0], 2)}</b>（模型${eu >= 0 ? "认为便宜 " : "认为贵 "}${fmt(Math.abs(eu) * 100, 1)} 点） · 跌 <b>${fmt(m.down[0], 2)}</b>（模型${ed >= 0 ? "认为便宜 " : "认为贵 "}${fmt(Math.abs(ed) * 100, 1)} 点）`
+        : `<span class="muted">拿不到 Polymarket 这一场的价格${PQ.errors && PQ.errors.market ? "：" + esc(PQ.errors.market) : ""}，只显示模型，不交易</span>`}</div>
+      ${PQ.open ? `<div class="verdict" style="margin-top:10px">已买入 <b class="${PQ.open.side === "up" ? "pos" : "neg"}">${PQ.open.side === "up" ? "涨" : "跌"}</b> ${fmt(PQ.open.shares, 1)} 份 @ ${fmt(PQ.open.price, 2)}，模型概率 ${fmt(PQ.open.p_model * 100, 0)}%，等结算</div>` : ""}`;
+  } else $("pqNow").innerHTML = `<h2>这一场</h2><div class="empty">${PQ.errors && PQ.errors.price ? "拿不到 BTC 价格：" + esc(PQ.errors.price) : "正在准备…"}</div>`;
+  // 校准
+  calChart($("pqCal"), cb && cb.calibration);
+  if (cb) $("pqCalS").textContent = `历史检验：${cb.rounds} 场 · 模型说 x% 的时候，实际涨了多少 · 准确度分数 ${fmt(cb.brier, 3)}（瞎猜是 0.250，越低越准）`;
+  // 结论
+  const pct = (v, d = 1) => isNum(v) ? fmt(v * 100, d) + "%" : "—";
+  let vd;
+  if (!lv.n) vd = `刚开始记录"模型 vs 市场"。每场第 5、10 分钟各记一次，<b>至少攒够 200 场（约 2 天）</b>再看谁更准。`;
+  else {
+    const better = lv.brier_model < lv.brier_market;
+    vd = `已记录 ${lv.rounds} 场：模型准确度 <b>${fmt(lv.brier_model, 4)}</b>，市场价格准确度 <b>${fmt(lv.brier_market, 4)}</b>（越低越准）→ ` +
+      (lv.rounds < 200 ? "样本还太少，先不下结论" : better ? `<b class="pos">模型比市场准</b>，有可能赚钱，继续观察` : `<b class="neg">市场比模型准</b>，长期按模型买会亏手续费，不建议用`) +
+      `。买涨价 + 买跌价平均比 1 多 ${fmt(lv.avg_spread * 100, 1)} 个点，这是每次买入先吃掉的差价。`;
+  }
+  $("pqVerdict").innerHTML = vd;
+  $("pqTiles").innerHTML = [
+    ["模拟盈亏", isNum(st.pnl) ? fmt(st.pnl, 2, true) + " U" : "—", st.n ? `现金 ${fmt(st.cash, 0)} U · ${fmt(st.days, 1)} 天` : "还没有交易", cls(st.pnl)],
+    ["交易笔数 / 胜率", st.n ? `${st.n} / ${pct(st.win, 0)}` : "0", st.n ? `模型预计胜率 ${pct(st.model_expected_win, 0)}` : "", ""],
+    ["平均买入价", isNum(st.avg_price) ? fmt(st.avg_price, 2) : "—", st.n ? `赚的平均 ${fmt(st.avg_win, 1, true)} · 亏的平均 ${fmt(st.avg_loss, 1, true)}` : "", ""],
+    ["手续费", st.n ? fmt(st.fees, 1) + " U" : "—", `每笔按 ${PQ.cfg ? PQ.cfg.fee_pct : 1.5}% 估算`, st.n ? "neg" : "muted"],
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--series)", "#9864ff", "#f5b83d", "var(--neg)"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const cv = PQ.curve || [];
+  lineChart($("pqCurve"), { xs: cv.map(p => p[0]), ys: cv.map(p => p[1] - PQ.start_cash), area: true, zero: true, height: 220, padR: 70, color: C.series,
+    yfmt: v => fmt(v, 0), lastTag: cv.length ? { text: fmt(cv[cv.length - 1][1] - PQ.start_cash, 0, true) + " U", color: cv[cv.length - 1][1] >= PQ.start_cash ? C.pos : C.neg } : null,
+    tipFn: i => `${dtm(cv[i][0])}<br>累计 ${fmt(cv[i][1] - PQ.start_cash, 2, true)} U`, empty: "还没有结算的交易" });
+  $("pqTr").innerHTML = (PQ.trades || []).map(t => `<tr><td>${dtm(t.round)}</td><td class="l"><b class="${t.side === "up" ? "pos" : "neg"}">${t.side === "up" ? "涨" : "跌"}</b></td>
+      <td>${fmt(t.price, 2)}</td><td>${fmt(t.p_model * 100, 0)}%</td><td>${fmt(t.edge * 100, 1)} 点</td><td>${fmt(t.left, 1)}</td>
+      <td>${fmt(t.p_start, 1)}</td><td>${fmt(t.p_end, 1)}</td><td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
+      <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="10" class="empty">还没有交易</td></tr>`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -1286,13 +1380,14 @@ async function loop() {
     if (tab === "bitget") await refreshBitget();
     if (tab === "breakout") await refreshBreakout();
     if (tab === "senti") await refreshSenti();
+    if (tab === "p15") await refreshP15();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); if (tab === "p15") renderP15(); });
 </script>
 </body>
 </html>

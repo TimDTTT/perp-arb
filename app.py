@@ -27,6 +27,7 @@ from aiohttp import web
 import alerts
 import bitget_funding
 import breakout
+import predict15
 import sentiment
 import stocks
 import collector
@@ -59,6 +60,8 @@ class App:
         self.bo = dict(state="idle", progress="", started=None, finished=None, error=None, result=None)  # 放量突破回测
         self.sent = dict(acc={k: sentiment.new_account() for k in sentiment.SOURCES}, ratios={}, price=None,
                          errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
+        self.p15 = dict(book=predict15.new_book(self.cfg.get("predict15", {}).get("start_cash", 2000.0)), snaps=[],
+                        now=None, calib=None, calib_t=None, errors={}, rounds=[])        # BTC 15 分钟预测模拟盘
         self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
                                       os.path.join(self.data_dir, "alerts_state.json"))
 
@@ -93,7 +96,8 @@ class App:
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
             asyncio.create_task(self._funding_history_loop()),
             asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
-            asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop())]
+            asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop()),
+            asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p15_calib_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -401,6 +405,126 @@ class App:
             n += 1
             await asyncio.sleep(60)
 
+    # ------------------------------------------------------------ BTC 15 分钟预测模拟盘
+    def _p15_cfg(self):
+        return dict(dict(stake=50.0, start_cash=2000.0, min_edge=0.05, min_left=2.0, max_left=12.0, fee_pct=1.5),
+                    **self.cfg.get("predict15", {}))
+
+    def _p15_save(self):
+        if self.args.demo:
+            return
+        P = self.p15
+        path = os.path.join(self.data_dir, "predict15.json")
+        with open(path + ".tmp", "w") as f:
+            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], rounds=P["rounds"][-2000:]), f)
+        os.replace(path + ".tmp", path)
+
+    async def _p15_loop(self):
+        """每 20 秒：Bitget BTC 1 分钟线 → 这一场的模型概率；Polymarket 这一场的买入价 → 够条件就模拟买入；
+        上一场结束后按 Bitget 价格结算。每场第 5、10 分钟记一次"模型 vs 市场"。"""
+        loop = asyncio.get_running_loop()
+        P, cfg = self.p15, self._p15_cfg()
+        if self.args.demo:
+            c = predict15.demo_candles(3 * 1440)
+            P["book"], P["snaps"] = predict15.demo_run(c, cfg)
+            P["calib"], P["calib_t"] = predict15.calibrate(predict15.demo_candles()), int(time.time() * 1000)
+            t = int(time.time() * 1000)
+            P["now"] = dict(round=t // predict15.ROUND * predict15.ROUND, p_start=87000.0, p_now=87060.0, sigma=0.0007,
+                            left=7.0, prob=0.645, t=t, market=dict(up=[0.61, 300], down=[0.41, 300], slug="demo"))
+            return
+        try:
+            with open(os.path.join(self.data_dir, "predict15.json")) as f:
+                saved = json.load(f)
+            P["book"], P["snaps"], P["rounds"] = saved["book"], saved.get("snaps", []), saved.get("rounds", [])
+        except (OSError, ValueError, KeyError):
+            pass
+        mkt_cache = {}
+        while True:
+            now = int(time.time() * 1000)
+            try:
+                cs = await loop.run_in_executor(None, predict15.fetch_1m_recent)
+                P["errors"].pop("price", None)
+            except Exception as ex:
+                P["errors"]["price"] = f"{type(ex).__name__}: {ex}"
+                await asyncio.sleep(20); continue
+            by_t = {c[0]: c for c in cs}
+            changed = False
+            # 结算：上一场（以及之前没结算的）
+            b = P["book"]
+            pending = ({b["open"]["round"]} if b["open"] else set()) | {x["round"] for x in P["snaps"][-10:] if x.get("result") is None}
+            for rs_prev in sorted(pending):
+                last = by_t.get(rs_prev + 14 * predict15.M)
+                if last and now >= rs_prev + predict15.ROUND + 30_000:
+                    first = by_t.get(rs_prev)
+                    p_start = b["open"]["p_start"] if b["open"] and b["open"]["round"] == rs_prev else (first[1] if first else None)
+                    if p_start:
+                        res = "涨" if last[2] >= p_start else "跌"
+                        for x in P["snaps"]:
+                            if x["round"] == rs_prev and x.get("result") is None:
+                                x["result"] = res
+                        P["rounds"].append([rs_prev, p_start, last[2], res])
+                        predict15.settle(b, rs_prev, p_start, last[2], now)
+                        changed = True
+            # 这一场
+            rs = now // predict15.ROUND * predict15.ROUND
+            first = by_t.get(rs)
+            done = [c for c in cs if c[0] + predict15.M <= now]
+            if first and len(done) > 240:
+                p_start, p_now = first[1], cs[-1][2]
+                sig = predict15.sigma_1m([c[2] for c in done[-241:]])
+                left = (rs + predict15.ROUND - now) / predict15.M
+                prob = predict15.prob_up(p_start, p_now, sig, left)
+                mkt = None
+                try:
+                    mkt = await loop.run_in_executor(None, predict15.polymarket_prices, rs)
+                    P["errors"].pop("market", None) if mkt else P["errors"].__setitem__("market", "Polymarket 上没找到这一场")
+                except Exception as ex:
+                    P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
+                k = int((now - rs) // predict15.M)
+                if k in (5, 10) and mkt and not any(x["round"] == rs and x["k"] == k for x in P["snaps"][-4:]):
+                    P["snaps"].append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
+                    changed = True
+                changed |= predict15.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg)
+                P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4),
+                                market=mkt, t=now)
+            if changed:
+                self._p15_save()
+            await asyncio.sleep(20)
+
+    async def _p15_calib_loop(self, every_s=6 * 3600):
+        if self.args.demo:
+            return
+        loop = asyncio.get_running_loop()
+        path = os.path.join(self.data_dir, "btc_1m.json")
+        await asyncio.sleep(30)
+        while True:
+            try:
+                try:
+                    with open(path) as f:
+                        cache = json.load(f)
+                except (OSError, ValueError):
+                    cache = None
+                cs = await loop.run_in_executor(None, predict15.fetch_1m_history, 14, cache)
+                with open(path + ".tmp", "w") as f:
+                    json.dump(cs, f)
+                os.replace(path + ".tmp", path)
+                self.p15["calib"] = await loop.run_in_executor(None, predict15.calibrate, cs)
+                self.p15["calib_t"] = int(time.time() * 1000)
+                self.p15["errors"].pop("calib", None)
+            except Exception as ex:
+                self.p15["errors"]["calib"] = f"{type(ex).__name__}: {ex}"
+                log.warning("15 分钟预测：校准失败：%s", ex)
+            await asyncio.sleep(every_s)
+
+    async def api_predict15(self, req):
+        P = self.p15
+        b = P["book"]
+        return web.json_response(dict(now=P["now"], stats=predict15.book_stats(b), open=b["open"],
+                                      trades=b["trades"][-40:][::-1], curve=b["curve"][-3000:],
+                                      start_cash=b["start_cash"], live=predict15.snapshot_stats(P["snaps"]),
+                                      calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=self._p15_cfg(),
+                                      server_now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
+
     async def api_sentiment(self, req):
         S, now = self.sent, int(time.time() * 1000)
         out = {}
@@ -575,6 +699,7 @@ DEFAULTS = {
     "alerts": {"daily_hour": 9, "tz_offset_h": 8, "conn_down_min": 5, "early_diff_bps": 30, "cooldown_h": 12},
     "bitget_funding": {"min_volume_usd": 1000000, "top": 15, "threshold_pct": 0.1, "taker_rt_bps": 12},
     "sentiment": {"taker_bps": 6},
+    "predict15": {"stake": 50, "start_cash": 2000, "min_edge": 0.05, "min_left": 2, "max_left": 12, "fee_pct": 1.5},
     "breakout": {"years": 10, "fee_bps_rt": 20, "slip_bps": 5, "stocks": [], "slots": 5},
     "universe": {"mode": "list", "min_volume_usd": 3000000, "max_symbols": 60, "exclude": [], "include": []},
 }
@@ -682,6 +807,7 @@ def main():
         web.get("/api/bitget", a.api_bitget),
         web.get("/api/breakout", a.api_breakout),
         web.get("/api/sentiment", a.api_sentiment),
+        web.get("/api/predict15", a.api_predict15),
         web.post("/api/breakout/run", a.api_breakout_run),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),

@@ -1,0 +1,251 @@
+"""
+BTC 15 分钟涨跌预测 —— 模拟盘（只模拟，不下单）。
+
+市场规则（Polymarket / Predict.fun 这类"BTC 15 分钟涨跌"市场都一样）：
+  每 15 分钟一场（按 UTC 整 15 分对齐）。结束时价格 ≥ 开始时价格 → "涨"赢，否则"跌"赢。
+  买"涨"的价格就是市场认为上涨的概率，比如 0.62 美元一份，赢了拿 1 美元，输了归零。
+
+模型：把 BTC 每分钟的涨跌看成随机游走，用最近 240 根 1 分钟 K 线估计波动率，
+  P(涨) = Φ( ln(现价 / 开场价) / (每分钟波动率 × √剩余分钟) )
+  也就是"按现在领先多少、还剩多久、平时波动多大，最后收在开场价上方的概率"。
+
+能不能赚钱只取决于一件事：模型算出的概率，和市场卖给你的价格比，谁更准。
+  所以这里做两件事：
+  1. 校准检验：用 Bitget 最近两周的 1 分钟 K 线，看模型说"70%"的时候，实际是不是 70% 会涨。
+  2. 模拟交易：实时读 Polymarket 上这场的买入价（公开数据，不需要账号）。模型概率比买入价高出
+     min_edge 以上才买，持有到结算，扣手续费。拿不到市场价格就不交易，只显示模型。
+价格用 Bitget BTCUSDT；官方结算用 Chainlink 的 BTC/USD，极少数价格贴得很近的场次结果可能不同。
+"""
+import json
+import math
+import statistics
+import time
+
+import collector
+
+M = 60_000
+ROUND = 15 * M
+
+
+def phi(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def sigma_1m(closes):
+    r = [math.log(b / a) for a, b in zip(closes, closes[1:]) if a > 0 and b > 0]
+    return statistics.pstdev(r) if len(r) >= 30 else None
+
+
+def prob_up(p_start, p_now, sig, mins_left):
+    if mins_left <= 0:
+        return 1.0 if p_now >= p_start else 0.0
+    if not sig or sig <= 0:
+        return 0.5
+    return phi(math.log(p_now / p_start) / (sig * math.sqrt(mins_left)))
+
+
+# ---------------------------------------------------------------- 数据
+def fetch_1m_recent():
+    d = collector.http_json(f"{collector.BG_REST}/api/v2/mix/market/candles?symbol=BTCUSDT"
+                            "&productType=USDT-FUTURES&granularity=1m&limit=300")["data"]
+    return sorted((int(c[0]), float(c[1]), float(c[4])) for c in d)
+
+
+def fetch_1m_history(days=14, cache=None):
+    """[(开盘时间ms, 开, 收)]，最近 days 天，只要走完的。"""
+    now = int(time.time() * 1000)
+    have = {c[0]: tuple(c) for c in (cache or [])}
+    start_need = now - days * 86_400_000
+    if have:
+        start_need = max(start_need, max(have) - 5 * M)
+    end = now
+    base = f"{collector.BG_REST}/api/v2/mix/market/history-candles?symbol=BTCUSDT&productType=USDT-FUTURES&granularity=1m"
+    while end > start_need:
+        st = max(start_need, end - 200 * M)
+        d = collector.http_json(f"{base}&startTime={st}&endTime={end}&limit=200")["data"] or []
+        for c in d:
+            have[int(c[0])] = (int(c[0]), float(c[1]), float(c[4]))
+        end = st
+        time.sleep(0.1)
+    return [c for t, c in sorted(have.items()) if t >= now - days * 86_400_000 and t + M <= now]
+
+
+def polymarket_prices(round_start_ms):
+    """这一场 Polymarket "BTC 15 分钟涨跌" 的买入价：{"up": (价格, 可买数量), "down": (...), "slug": ...}。拿不到返回 None。"""
+    slug = f"btc-updown-15m-{round_start_ms // 1000}"
+    ev = collector.http_json(f"https://gamma-api.polymarket.com/events?slug={slug}", 10)
+    if not ev:
+        return None
+    mk = ev[0]["markets"][0]
+    outcomes = mk["outcomes"]; tokens = mk["clobTokenIds"]
+    outcomes = json.loads(outcomes) if isinstance(outcomes, str) else outcomes
+    tokens = json.loads(tokens) if isinstance(tokens, str) else tokens
+    out = {"slug": slug}
+    for name, tok in zip(outcomes, tokens):
+        book = collector.http_json(f"https://clob.polymarket.com/book?token_id={tok}", 10)
+        asks = [(float(a["price"]), float(a["size"])) for a in book.get("asks", [])]
+        if asks:
+            p = min(a[0] for a in asks)
+            out[name.lower()] = (p, sum(s for q, s in asks if q == p))
+    return out if "up" in out and "down" in out else None
+
+
+# ---------------------------------------------------------------- 校准检验（历史）
+def calibrate(candles, lookback=240):
+    """对每一场、第 1～13 分钟时的模型概率，统计"说 x% 的时候实际涨了多少"。"""
+    idx = {c[0]: i for i, c in enumerate(candles)}
+    closes = [c[2] for c in candles]
+    buckets = [[0, 0, 0.0] for _ in range(10)]   # [次数, 实际涨的次数, 概率合计]
+    brier, base, n, rounds = 0.0, 0.0, 0, 0
+    by_min = {}
+    t0 = (candles[0][0] // ROUND + 1) * ROUND if candles else 0
+    for rs in range(t0, candles[-1][0] - ROUND + 2 * M if candles else 0, ROUND):
+        i0, i_end = idx.get(rs), idx.get(rs + 14 * M)
+        if i0 is None or i_end is None or i0 < lookback:
+            continue
+        p_start = candles[i0][1]
+        up = candles[i_end][2] >= p_start
+        rounds += 1
+        for k in range(1, 14):
+            ik = idx.get(rs + (k - 1) * M)
+            if ik is None:
+                continue
+            sig = sigma_1m(closes[ik - lookback:ik + 1])
+            p = prob_up(p_start, closes[ik], sig, 15 - k)
+            b = min(9, int(p * 10))
+            buckets[b][0] += 1; buckets[b][1] += up; buckets[b][2] += p
+            brier += (p - up) ** 2; base += 0.25; n += 1
+            m = by_min.setdefault(k, [0, 0.0])
+            m[0] += 1; m[1] += (p - up) ** 2
+    cal = [dict(lo=k * 10, hi=k * 10 + 10, n=b[0], pred=round(b[2] / b[0] * 100, 1) if b[0] else None,
+                actual=round(b[1] / b[0] * 100, 1) if b[0] else None) for k, b in enumerate(buckets)]
+    return dict(rounds=rounds, samples=n, brier=round(brier / n, 4) if n else None, brier_coin=0.25,
+                calibration=cal, by_minute=[[k, round(v[1] / v[0], 4)] for k, v in sorted(by_min.items())],
+                from_t=candles[0][0] if candles else None, to_t=candles[-1][0] if candles else None)
+
+
+# ---------------------------------------------------------------- 模拟盘
+def new_book(cash=2000.0):
+    return dict(cash=cash, start_cash=cash, trades=[], open=None, curve=[], start_t=None, last_round=None)
+
+
+def maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg):
+    """mkt: polymarket_prices 的结果。满足条件就按卖一价买入。返回是否买了。"""
+    if b["open"] or b["last_round"] == rs or not mkt:
+        return False
+    left = (rs + ROUND - now) / M
+    if not (cfg["min_left"] <= left <= cfg["max_left"]):
+        return False
+    best = None
+    for side, p_model in (("up", prob), ("down", 1 - prob)):
+        price, size = mkt[side]
+        edge = p_model - price
+        if 0.02 <= price <= 0.98 and edge >= cfg["min_edge"] and (best is None or edge > best[2]):
+            best = (side, price, edge, size, p_model)
+    if not best:
+        return False
+    side, price, edge, size, p_model = best
+    stake = min(cfg["stake"], b["cash"])
+    fee = stake * cfg["fee_pct"] / 100
+    shares = (stake - fee) / price
+    if stake <= 0 or shares > size:          # 卖一档的量不够就不买
+        return False
+    b["cash"] -= stake
+    b["open"] = dict(round=rs, t=now, side=side, price=price, shares=round(shares, 4), stake=stake, fee=round(fee, 4),
+                     p_model=round(p_model, 4), edge=round(edge, 4), p_start=p_start, p_entry=p_now,
+                     left=round(left, 1), slug=mkt.get("slug"))
+    b["last_round"] = rs
+    if b["start_t"] is None:
+        b["start_t"] = now
+    return True
+
+
+def settle(b, rs, p_start, p_end, now):
+    o = b["open"]
+    if not o or o["round"] != rs:
+        return False
+    up = p_end >= p_start
+    win = (o["side"] == "up") == up
+    payout = o["shares"] if win else 0.0
+    b["cash"] += payout
+    o.update(p_end=p_end, result="涨" if up else "跌", win=win, pnl=round(payout - o["stake"], 4), settled=now)
+    b["trades"].append(o); b["trades"] = b["trades"][-5000:]
+    b["open"] = None
+    b["curve"].append([now, round(b["cash"], 2)])
+    return True
+
+
+def book_stats(b):
+    tr = b["trades"]
+    if not tr:
+        return dict(n=0, cash=round(b["cash"], 2))
+    w = [t for t in tr if t["win"]]
+    l = [t for t in tr if not t["win"]]
+    exp_wins = sum(t["p_model"] for t in tr)
+    return dict(n=len(tr), win=round(len(w) / len(tr), 3), cash=round(b["cash"], 2),
+                pnl=round(b["cash"] + (b["open"]["stake"] if b["open"] else 0) - b["start_cash"], 2),
+                avg_win=round(statistics.fmean(t["pnl"] for t in w), 2) if w else None,
+                avg_loss=round(statistics.fmean(t["pnl"] for t in l), 2) if l else None,
+                avg_price=round(statistics.fmean(t["price"] for t in tr), 3),
+                model_expected_win=round(exp_wins / len(tr), 3),
+                fees=round(sum(t["fee"] for t in tr), 2),
+                days=round((tr[-1]["settled"] - b["start_t"]) / 86_400_000, 2) if b["start_t"] else 0)
+
+
+# ---------------------------------------------------------------- 演示
+def demo_candles(n=14 * 1440, seed=5):
+    import random
+    rng = random.Random(seed)
+    t_end = int(time.time() * 1000) // M * M - M
+    p, out = 90000.0, []
+    for k in range(n, 0, -1):
+        o = p; p *= math.exp(rng.gauss(0, 0.0007))
+        out.append((t_end - k * M, o, p))
+    return out
+
+
+# ---------------------------------------------------------------- 实盘记录：模型 vs 市场（真正的检验）
+def snapshot_stats(snaps):
+    """snaps: [{round,k,prob,up,down,result}]（已结算的）。比较模型概率和市场价格谁更准。"""
+    done = [x for x in snaps if x.get("result") is not None and x.get("up") is not None]
+    if not done:
+        return dict(n=0)
+    bm = statistics.fmean((x["prob"] - (x["result"] == "涨")) ** 2 for x in done)
+    # 市场概率：用"涨"的买入价和"跌"的买入价折算成中间价
+    mk = [min(1, max(0, (x["up"] + 1 - x["down"]) / 2)) for x in done]
+    bk = statistics.fmean((m - (x["result"] == "涨")) ** 2 for m, x in zip(mk, done))
+    return dict(n=len(done), rounds=len({x["round"] for x in done}), brier_model=round(bm, 4), brier_market=round(bk, 4),
+                avg_spread=round(statistics.fmean(x["up"] + x["down"] - 1 for x in done), 4))
+
+
+def demo_run(candles, cfg, seed=9):
+    """演示：拿假行情，假装市场价格 = 模型概率加一点噪声，跑一遍模拟盘。"""
+    import random
+    rng = random.Random(seed)
+    b = new_book(cfg["start_cash"])
+    closes = [c[2] for c in candles]
+    idx = {c[0]: i for i, c in enumerate(candles)}
+    snaps = []
+    t0 = (candles[300][0] // ROUND + 1) * ROUND
+    for rs in range(t0, candles[-1][0] - ROUND, ROUND):
+        i0 = idx.get(rs)
+        if i0 is None:
+            continue
+        p_start = candles[i0][1]
+        for k in range(1, 15):
+            ik = idx.get(rs + (k - 1) * M)
+            if ik is None:
+                continue
+            now = rs + k * M
+            prob = prob_up(p_start, closes[ik], sigma_1m(closes[ik - 240:ik + 1]), 15 - k)
+            m = min(0.97, max(0.03, prob + rng.gauss(0, 0.06)))
+            mkt = {"up": (round(m + 0.01, 2), 500), "down": (round(1 - m + 0.01, 2), 500), "slug": "demo"}
+            if k in (5, 10):
+                snaps.append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
+            maybe_enter(b, now, rs, p_start, closes[ik], prob, mkt, cfg)
+        p_end = closes[idx[rs + 14 * M]]
+        for x in snaps:
+            if x["round"] == rs:
+                x["result"] = "涨" if p_end >= p_start else "跌"
+        settle(b, rs, p_start, p_end, rs + ROUND)
+    return b, snaps
