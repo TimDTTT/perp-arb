@@ -836,6 +836,36 @@ def test_predict15():
     print("ok  BTC 15 分钟预测：概率、入场条件、结算、校准")
 
 
+def test_dual1h():
+    import copy
+    import json
+    import dual1h as d
+    cs = d.demo_candles(1500, 5)
+    now = cs[-1][0] + d.H
+    # 第一次只记起点，不拿历史信号开仓
+    a = d.new_account()
+    assert d.advance(a, cs[:500], now) and a["n"] == 0 and not a["pos"] and not a["pending"]
+    b = copy.deepcopy(a)
+    d.advance(a, cs, now)
+    assert a["n"] > 5 and not d.advance(a, cs, now), "没有新 K 线就不动"
+    # 一根一根来、中途存盘重启，和一次算完的结果一样；也说明没有用到未来的 K 线
+    for i in range(501, len(cs) + 1):
+        b = json.loads(json.dumps(b))
+        d.advance(b, cs[:i], cs[i - 1][0] + d.H)
+    assert a["trades"] == b["trades"] and abs(a["cash"] - b["cash"]) < 1e-6
+    # 没走完的 K 线不算
+    c = copy.deepcopy(b); before = c["last_t"]
+    assert not d.advance(c, cs + [(now, 1.0, 9e9, 0.1, 1.0)], now + 1000) and c["last_t"] == before
+    # 账要对得上，每笔亏损约 1% 以内（跳空除外）
+    assert abs(d.START_CASH + sum(t["pnl"] for t in a["trades"]) - (a["pos"]["fee"] if a["pos"] else 0) - a["cash"]) < 0.5
+    # 同一根同时碰到止损止盈 → 按止损
+    e = dict(d.new_account(), last_t=0, start_t=0, start_price=100.0, curve=[[0, 10000.0, 100.0]],
+             pending=dict(side=1, t=0, atr=1.0, ext=99.0))
+    d.advance(e, [(0, 100, 100, 100, 100), (d.H, 100.0, 105.0, 95.0, 100.0)], 2 * d.H)
+    assert e["trades"][0]["why"] == "止损" and abs(e["trades"][0]["pnl"] + 100 + 100 * 199 * d.SIDE_COST) < 0.01, e["trades"]
+    print("ok  双指标 1 小时模拟盘：起点、逐根一致、不偷看、对账、先止损")
+
+
 if __name__ == "__main__":
     test_parsers()
     test_recorder()
@@ -861,4 +891,5 @@ if __name__ == "__main__":
     test_breakout()
     test_sentiment()
     test_predict15()
+    test_dual1h()
     print("全部通过")

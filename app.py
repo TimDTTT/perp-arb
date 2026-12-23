@@ -31,6 +31,7 @@ import predict15
 import sentiment
 import stocks
 import collector
+import dual1h
 import funding_diff
 from engine import DemoFeed, Engine
 
@@ -60,6 +61,8 @@ class App:
         self.bo = dict(state="idle", progress="", started=None, finished=None, error=None, result=None)  # 放量突破回测
         self.sent = dict(acc={k: sentiment.new_account() for k in sentiment.SOURCES}, ratios={}, price=None,
                          errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
+        self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
+                     for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
         self.p15 = dict(book=predict15.new_book(self.cfg.get("predict15", {}).get("start_cash", 2000.0)), snaps=[],
                         now=None, calib=None, calib_t=None, errors={}, rounds=[])        # BTC 15 分钟预测模拟盘
         self.alerter = alerts.Alerter(self, alerts.channel_from_env(), self.cfg,
@@ -97,7 +100,8 @@ class App:
             asyncio.create_task(self._funding_history_loop()),
             asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
             asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop()),
-            asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p15_calib_loop())]
+            asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p15_calib_loop()),
+            asyncio.create_task(self._dual_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -516,6 +520,71 @@ class App:
                 log.warning("15 分钟预测：校准失败：%s", ex)
             await asyncio.sleep(every_s)
 
+    # ------------------------------------------------------------ 双指标 1 小时模拟盘
+    def _dual_update(self, key, cs, now):
+        d = self.dual[key]
+        done = [c for c in cs if c[0] + dual1h.H <= now]
+        zl, t3, _ = dual1h.indicators(done)
+        d["price"], d["light"] = cs[-1][4], [zl[-1], t3[-1]]
+        return dual1h.advance(d["acc"], cs, now)
+
+    async def _dual_loop(self):
+        """每分钟拉一次 1 小时 K 线；有新走完的就按规则往下算。账本存 data/dual1h.json。"""
+        loop = asyncio.get_running_loop()
+        if self.args.demo:
+            now = int(time.time() * 1000)
+            for k, (seed, px, vol) in {"BTC": (3, 90000.0, 0.005), "GOLD": (8, 4200.0, 0.002)}.items():
+                cs = dual1h.demo_candles(seed=seed, p=px, vol=vol)
+                a = self.dual[k]["acc"]
+                a["inst"] = dual1h.MARKETS[k]["insts"][0]
+                dual1h.advance(a, cs[:500], now)
+                self._dual_update(k, cs, now)
+            return
+        path = os.path.join(self.data_dir, "dual1h.json")
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    for k, v in json.load(f).items():
+                        if k in self.dual:
+                            self.dual[k]["acc"] = dict(dual1h.new_account(), **v)
+            except (OSError, ValueError, AttributeError, TypeError):
+                log.exception("双指标账本读不出来，原文件改名保留，从头记账")
+                os.replace(path, f"{path}.bad-{int(time.time())}")
+        while True:
+            for k, m in dual1h.MARKETS.items():
+                d, a = self.dual[k], self.dual[k]["acc"]
+                last = None
+                for inst in ([a["inst"]] if a["inst"] else m["insts"]):      # 选定合约后不再换，免得账对不上
+                    try:
+                        cs = await loop.run_in_executor(None, dual1h.fetch, inst)
+                        a["inst"], last = inst, None
+                        if self._dual_update(k, cs, int(time.time() * 1000) - 10_000):
+                            with open(path + ".tmp", "w") as f:
+                                json.dump({q: v["acc"] for q, v in self.dual.items()}, f)
+                            os.replace(path + ".tmp", path)
+                        break
+                    except Exception as ex:
+                        last = f"{inst}：{type(ex).__name__}: {ex}"
+                if last and last != d["error"]:
+                    log.warning("双指标模拟盘：%s", last)
+                d["error"] = last
+            await asyncio.sleep(60)
+
+    async def api_dual1h(self, req):
+        now, out = int(time.time() * 1000), {}
+        for k, d in self.dual.items():
+            a = d["acc"]
+            cv = a["curve"][::max(1, len(a["curve"]) // 1500)]
+            if a["curve"] and cv[-1] is not a["curve"][-1]:
+                cv = cv + [a["curve"][-1]]
+            out[k] = dict(name=dual1h.MARKETS[k]["name"], bt=dual1h.MARKETS[k]["bt"], price=d["price"], light=d["light"],
+                          error=d["error"], summary=dual1h.summary(a, d["price"], now), pos=a["pos"], pending=a["pending"],
+                          upnl=round(dual1h.equity(a, d["price"]) - a["cash"], 2) if a["pos"] and d["price"] else None,
+                          curve=[[t, round((e / dual1h.START_CASH - 1) * 100, 2), round((p / a["start_price"] - 1) * 100, 2)]
+                                 for t, e, p in cv],
+                          trades=a["trades"][-60:][::-1])
+        return web.json_response(dict(markets=out, now=now, mode="demo" if self.args.demo else "live"))
+
     async def api_predict15(self, req):
         P = self.p15
         b = P["book"]
@@ -808,6 +877,7 @@ def main():
         web.get("/api/breakout", a.api_breakout),
         web.get("/api/sentiment", a.api_sentiment),
         web.get("/api/predict15", a.api_predict15),
+        web.get("/api/dual1h", a.api_dual1h),
         web.post("/api/breakout/run", a.api_breakout_run),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),

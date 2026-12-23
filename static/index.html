@@ -184,6 +184,7 @@
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
     <button data-t="p15">BTC 15分钟</button>
+    <button data-t="dual">双指标 1h</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
     <button data-t="system">系统</button>
@@ -399,6 +400,30 @@
     </div>
   </section>
 
+  <!-- ======================= 双指标 1 小时模拟盘 ======================= -->
+  <section id="dual">
+    <div class="sub">Zero-Lag MA × T3 Velocity，1 小时 K 线。BTC 和黄金各一个独立账本，各从 10,000 U 开始。只模拟，不下单。</div>
+    <div class="row" style="gap:12px;align-items:center;margin-bottom:12px">
+      <div class="seg" id="duSeg"><button data-k="BTC" class="on">BTC</button><button data-k="GOLD">黄金</button></div>
+      <span class="msg" id="duMsg"></span></div>
+    <div class="verdict" id="duVerdict" style="margin:0 0 14px"></div>
+    <div class="tiles" id="duTiles"></div>
+    <div class="bgcols">
+      <div class="card panel"><h2>现在的情况</h2><div id="duNow" style="font-size:13px;line-height:2"></div></div>
+      <div class="card panel"><h2>模拟收益 vs 一直拿着<span class="s">从开始那一刻算，%</span></h2>
+        <div class="legend2"><span><i style="background:var(--series)"></i>策略（扣成本）</span><span><i style="background:#f5b83d"></i>一直拿着</span></div><div id="duCurve"></div></div>
+    </div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">交易记录<span class="s">最近 60 笔已平仓</span></h2><table>
+      <thead><tr><th>进场</th><th class="l">方向</th><th>进场价</th><th>止损价</th><th>止盈价</th><th>出场</th><th>出场价</th><th class="l">结果</th><th>盈亏<span class="s">U，扣成本</span></th></tr></thead>
+      <tbody id="duTr"></tbody></table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <b style="color:var(--ink);font-weight:500">规则：</b>两个指标变成同色的那根 K 线收盘后，下一根开盘进场：都绿做多，都红做空。止损放在前 10 根的最低 / 最高价，止盈是止损幅度的 2 倍。
+      每笔最多亏总资金约 1%，同时只拿一笔。
+      <br><b style="color:var(--ink);font-weight:500">成本：</b>每次买卖一共约 0.16%（手续费 + 滑点）。没算资金费。
+      <br><b style="color:var(--ink);font-weight:500">更新：</b>只用走完的 K 线，进出场在那一小时结束后才显示。两个账本和其他模拟盘互不影响，重启不丢。
+    </div>
+  </section>
+
   <!-- ======================= 回测 ======================= -->
   <section id="backtest">
     <div class="row">
@@ -535,6 +560,7 @@ function go(t) {
   if (t === "breakout") refreshBreakout(true);
   if (t === "senti") refreshSenti(true);
   if (t === "p15") refreshP15(true);
+  if (t === "dual") refreshDual(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -1254,6 +1280,42 @@ function renderP15() {
       <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="10" class="empty">还没有交易</td></tr>`;
 }
 
+// ------------------------------------------------------------ 双指标 1 小时模拟盘
+let DU = null, duKey = "BTC", duLast = 0;
+document.querySelectorAll("#duSeg button").forEach(b => b.onclick = () => {
+  duKey = b.dataset.k; document.querySelectorAll("#duSeg button").forEach(x => x.classList.toggle("on", x === b)); renderDual();
+});
+async function refreshDual(force) {
+  if (!force && Date.now() - duLast < 30000) return;
+  duLast = Date.now(); DU = await api("/api/dual1h"); renderDual();
+}
+function renderDual() {
+  if (!DU) return;
+  const D = DU.markets[duKey], m = D.summary, on = m.running, pc = v => isNum(v) ? fmt(v, 2, true) + "%" : "—";
+  const dir = s => `<b class="${s > 0 ? "pos" : "neg"}">${s > 0 ? "做多" : "做空"}</b>`;
+  const lamp = v => v > 0 ? '<b class="pos">绿</b>' : v < 0 ? '<b class="neg">红</b>' : "—";
+  $("duMsg").innerHTML = (D.price ? `${D.name} ${fmt(D.price, 1)}${m.inst ? "（Bitget " + esc(m.inst) + "）" : ""}` : "") + (D.error ? ` · <span class="neg">拿不到数据：${esc(D.error)}</span>` : "");
+  $("duVerdict").innerHTML = (!on ? "正在等第一批 K 线…" : m.n < 30 ? `已运行 ${fmt(m.days, 1)} 天、平仓 ${m.n} 笔，<b>还太少，不下结论</b>（至少 30 笔再看）。`
+    : `已运行 ${fmt(m.days, 0)} 天、平仓 ${m.n} 笔：策略 <b class="${cls(m.ret_pct)}">${pc(m.ret_pct)}</b>，一直拿着 ${pc(m.hold_pct)}。`) + `<br><span class="muted">${esc(D.bt)}</span>`;
+  $("duTiles").innerHTML = [
+    ["模拟收益", on ? pc(m.ret_pct) : "—", on ? `总资金 ${fmt(m.equity, 0)} U` : "", cls(m.ret_pct)],
+    ["一直拿着", on ? pc(m.hold_pct) : "—", "同一段时间", cls(m.hold_pct)],
+    ["平仓笔数 / 胜率", on ? `${m.n} / ${isNum(m.win) ? fmt(m.win * 100, 0) + "%" : "—"}` : "—", "胜率要超过约 33% 再加上成本才不亏", ""],
+    ["最大回撤", on ? pc(m.maxdd_pct) : "—", on ? `已付成本 ${fmt(m.fees, 0)} U` : "", on && m.maxdd_pct < 0 ? "neg" : ""],
+  ].map(([k, v, n, c], i) => `<div class="card tile" style="--accent:${["var(--series)", "#f5b83d", "#9864ff", "var(--neg)"][i]}"><div class="k">${k}</div><div class="v ${c}">${v}</div><div class="n">${n}</div></div>`).join("");
+  const p = D.pos;
+  $("duNow").innerHTML = (D.light ? `Zero-Lag MA：${lamp(D.light[0])} · T3 Velocity：${lamp(D.light[1])}<br>` : "") +
+    (p ? `拿着${dir(p.side)}，进场价 ${fmt(p.entry, 1)}（${dtm(p.t)}）<br>止损 ${fmt(p.sl, 1)} · 止盈 ${fmt(p.tp, 1)}<br>现在浮动盈亏 <b class="${cls(D.upnl)}">${fmt(D.upnl, 2, true)} U</b>`
+      : D.pending ? `刚出信号：${dir(D.pending.side)}，按这一根的开盘价进场，这一小时结束后记账` : on ? "空仓，等两个指标变成同色" : "—") +
+    (m.gaps ? `<br><span class="warn">中间缺过 ${m.gaps} 次 K 线</span>` : "");
+  tsLines($("duCurve"), [{ name: "策略", color: C.series, pts: D.curve.map(x => [x[0], x[1]]) },
+    { name: "一直拿着", color: "#f5b83d", pts: D.curve.map(x => [x[0], x[2]]), width: 1.5, glow: false }],
+    { zero: true, yfmt: v => fmt(v, 1, true) + "%", empty: "刚开始，每小时记一个点，过几个小时就有曲线了" });
+  $("duTr").innerHTML = D.trades.map(t => `<tr><td>${dtm(t.t)}</td><td class="l">${dir(t.side)}</td><td>${fmt(t.entry, 1)}</td><td>${fmt(t.sl, 1)}</td><td>${fmt(t.tp, 1)}</td>
+      <td>${dtm(t.exit_t)}</td><td>${fmt(t.exit, 1)}</td><td class="l">${t.why}</td><td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("")
+    || `<tr><td colspan="9" class="empty">还没有平仓的交易</td></tr>`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -1381,13 +1443,14 @@ async function loop() {
     if (tab === "breakout") await refreshBreakout();
     if (tab === "senti") await refreshSenti();
     if (tab === "p15") await refreshP15();
+    if (tab === "dual") await refreshDual();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); if (tab === "p15") renderP15(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); if (tab === "p15") renderP15(); if (tab === "dual") renderDual(); });
 </script>
 </body>
 </html>
