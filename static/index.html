@@ -397,7 +397,7 @@
       <br><b style="color:var(--ink);font-weight:500">模型：</b>用最近 240 根 1 分钟 K 线算平时每分钟波动多大，再看现在比开场价领先多少、还剩几分钟，算出最后收在开场价上方的概率。
       <br><b style="color:var(--ink);font-weight:500">什么时候买：</b>还剩 <span id="pqWin">2～12</span> 分钟、模型概率比买入价高出 5 个百分点以上、卖一档的量够，才买 50 U；每场最多一笔，持有到结算。手续费按 1.5% 估算。
       <br><b style="color:var(--ink);font-weight:500">真正的关键：</b>胜率高没有意义，买 0.8 的大热门，赢了只赚 0.2、输了亏 0.8。能不能赚钱只看一件事——<b style="color:var(--ink)">模型算的概率比市场价格更准</b>。上面"模型 vs 市场"那一栏就是在实时比这个：分数越低越准。
-      <br><b style="color:var(--ink);font-weight:500">数据：</b>价格用 Bitget BTCUSDT；市场价格读 Polymarket 公开的盘口（同类市场，Predict.fun 需要账号才能读）。<span id="pqSettle"></span>
+      <br><b style="color:var(--ink);font-weight:500">数据：</b>开场价和现价优先用 Chainlink（官方判输赢的同一个来源），读不到时退回 Bitget BTCUSDT；平时波动始终用 Bitget 的 1 分钟 K 线算；市场价格读 Polymarket 公开的盘口（同类市场，Predict.fun 需要账号才能读）。<span id="pqSettle"></span>
     </div>
   </section>
 
@@ -1239,7 +1239,7 @@ function calChart(el, cal) {
 }
 function renderP15() {
   if (!PQ) return;
-  const N = PQ.now, st = PQ.stats || {}, lv = PQ.live || {}, cb = PQ.calib, hr = PQ.mins === 60, RM = PQ.mins * 60000;
+  const N = PQ.now, st = PQ.stats || {}, CL = PQ.chainlink || {}, useCL = !!(CL.live && CL.live.n), lv = useCL ? CL.live : PQ.live || {}, cb = PQ.calib, hr = PQ.mins === 60, RM = PQ.mins * 60000;
   document.querySelectorAll(".pqM").forEach(e => e.textContent = hr ? "1 小时" : "15 分钟");
   $("pqWin").textContent = `${PQ.cfg.min_left}～${PQ.cfg.max_left}`;
   const of = PQ.official, ck = PQ.checks || {};
@@ -1276,6 +1276,11 @@ function renderP15() {
       (lv.rounds < 200 ? "样本还太少，先不下结论" : Math.abs(lv.brier_model - lv.brier_market) < 0.005 ? "<b>基本打平</b>，说明模型没有优势，长期会亏在手续费和差价上" : better ? `<b class="pos">模型比市场准</b>，有可能赚钱，继续观察` : `<b class="neg">市场比模型准</b>，长期按模型买会亏手续费，不建议用`) +
       `。买涨价 + 买跌价平均比 1 多 ${fmt(lv.avg_spread * 100, 1)} 个点，这是每次买入先吃掉的差价。`;
   }
+  const cst = CL.status || {}, ptb = CL.ptb || {};
+  if (useCL) vd = "改用 Chainlink 价格之后：" + vd + `<br>改用之后的交易：${CL.trades} 笔，赢 ${CL.wins} 笔，盈亏 <b class="${cls(CL.pnl)}">${fmt(CL.pnl, 2, true)} U</b>。下面的总数还包括之前用 Bitget 价格的记录。`;
+  if (PQ.mode !== "demo") vd += `<br><span class="${N && N.px === "chainlink" ? "muted" : "warn"}">模型现在用的价格：${N && N.px === "chainlink" ? "Chainlink（和官方判输赢同一个来源）" : "Bitget（Chainlink 暂时用不了：" + esc(cst.why || cst.error || "等待中") + "）"}</span>`;
+  const pl = k => ptb[k] ? `${k === "chainlink" ? "Chainlink" : "Bitget"} ${ptb[k][0]} 场，平均差 ${fmt(ptb[k][1], 1)} 美元` : "";
+  if (ptb.chainlink || ptb.bitget) vd += `<br><span class="muted">开场价核对（我们用的 vs 官方事后公布的）：${[pl("chainlink"), pl("bitget")].filter(Boolean).join("；")}</span>`;
   if (ck.old) vd += `<br><span class="warn">还有 ${ck.old} 笔旧记录没用官方结果核对完，下面的盈亏和胜率先别看。</span>`;
   if (ck.waiting) vd += `<br><span class="muted">${ck.waiting} 笔已结束，在等官方公布结果。</span>`;
   if (PQ.errors && PQ.errors.official) vd += `<br><span class="neg">读不到官方结果：${esc(PQ.errors.official)}</span>`;

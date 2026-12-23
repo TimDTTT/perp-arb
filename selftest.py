@@ -842,6 +842,7 @@ def test_predict60():
     import tempfile
     import types
     import app as appmod
+    import chainlink
     import predict15 as p
     H, rs = p.HOUR, 500_000 * p.HOUR
     # 官方信息解析 + 结束时间核对
@@ -870,7 +871,7 @@ def test_predict60():
     for mins in (15, 60):
         L = mins * p.M
         with tempfile.TemporaryDirectory() as d:
-            s = types.SimpleNamespace(cfg={}, data_dir=d)
+            s = types.SimpleNamespace(cfg={}, data_dir=d, chainlink=chainlink.Feed())
             for n in ("_predict_save", "_predict_load", "_predict_official", "_predict_step"):
                 setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
             cfg = getattr(appmod.App, f"_p{mins}_cfg")(s)
@@ -902,12 +903,20 @@ def test_predict60():
                 await step(mins / 3); assert not b["open"] and "延迟" in P["errors"]["price"], "价格太旧不买"
                 lag[0] = 0
                 await step(mins / 3)
-                assert b["open"]["side"] == "up" and len(P["snaps"]) == 2
+                assert b["open"]["side"] == "up" and len(P["snaps"]) == 2 and b["open"]["px"] == "bitget" and P["now"]["px"] == "bitget"
                 await step(mins / 3 + 11)                        # 旧记录 10 分钟后再问一次
                 assert b["trades"][0]["pnl"] == -50 and b["trades"][0]["bg"] == "涨" and b["cash"] == 1900 and b["curve"][0][1] == 1950, b
                 await step(mins + 1); assert not b["open"] and len(b["waiting"]) == 1 and b["waiting"][0]["bg"] == "涨"
                 assert p.book_stats(b)["pnl"] == -50, "等结果的钱不算亏"
-                await step(mins + mins / 3); assert b["open"]["round"] == rs + L and len(b["waiting"]) == 1, "没公布就一直等，不影响下一场"
+                # 第二场开始前 Chainlink 连上了：开场价约 200（开场前 60 秒平均），现价 199 → 模型改看 Chainlink，买"跌"
+                f = s.chainlink
+                for k in range(-90, int(mins / 3 * 60) + 1):
+                    f.add(rs + L + k * 1000, 200.0 if k <= 0 else 199.0)
+                await step(mins + mins / 3)
+                o = b["open"]
+                assert o["round"] == rs + L and len(b["waiting"]) == 1, "没公布就一直等，不影响下一场"
+                assert o["px"] == "chainlink" and o["side"] == "down" and o["p_start"] == 200.0 and o["bg_start"] < 101 and P["now"]["px"] == "chainlink", o
+                assert P["used"][-1] == [rs + L, 200.0, "chainlink"] and P["snaps"][-1]["px"] == "chainlink"
                 official[rs] = "跌"
                 await step(mins + mins / 3 + (11 if mins == 60 else 2))
                 assert not b["waiting"] and len(b["trades"]) == 2 and b["trades"][1]["src"] == "官方" and not b["trades"][1]["win"]
@@ -923,6 +932,25 @@ def test_predict60():
             sv = json.load(open(f"{d}/predict{mins}.json"))
             assert sv["official_only"] and len(sv["book"]["trades"]) == 2
     print("ok  BTC 15 分钟 / 1 小时：只认官方结果、旧记录改正、备份、等待不耽误下一场")
+
+
+def test_chainlink():
+    import json
+    import chainlink
+    f, t = chainlink.Feed(), 1_800_000_000_000
+    assert f.parse("PONG") == 0 and f.parse(json.dumps(dict(topic="crypto_prices", payload=dict(symbol="btcusdt", timestamp=t, value=1)))) == 0
+    hist = [dict(timestamp=t - 70_000 + k * 1000, value=100 + (k >= 40)) for k in range(70)]      # 一次给一批历史
+    assert f.parse(json.dumps(dict(topic="crypto_prices_chainlink", type="subscribe", payload=dict(symbol="btc/usd", data=hist)))) == 70
+    assert f.prices(t, t - 500) is None and "缺开场价" in f.why, "这一场的开场窗口还没走完"
+    one = lambda ts, v: json.dumps(dict(topic="crypto_prices_chainlink", type="update", timestamp=ts, payload=dict(symbol="BTC/USD", timestamp=ts, value=v)))
+    assert f.parse(one(t + 1000, 105.0)) == 1 and f.parse(one(t + 1000, 999.0)) == 0, "重复的时间不要"
+    s0, cur = f.prices(t, t + 2000)
+    assert cur == 105.0 and abs(s0 - (100 * 29 + 101 * 30) / 59) < 1e-9, s0      # 开场前 60 秒的平均
+    f.parse(one((t + 5000) // 1000, 106.0))                                        # 秒也认
+    assert f.prices(t, t + 6000) == (s0, 106.0), "开场价算出来就不再变"
+    assert f.prices(t, t + 60_000) is None and "延迟" in f.why
+    assert f.prices(t + 900_000, t + 6000) is None and chainlink.Feed().prices(t, t) is None
+    print("ok  Chainlink 价格：两种消息格式、60 秒平均开场价、延迟和缺数据时不用")
 
 
 def test_dual1h():
@@ -981,5 +1009,6 @@ if __name__ == "__main__":
     test_sentiment()
     test_predict15()
     test_dual1h()
+    test_chainlink()
     test_predict60()
     print("全部通过")

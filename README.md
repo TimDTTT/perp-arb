@@ -148,6 +148,7 @@ sudo systemctl restart perp-arb
 | `breakout.py` | 放量突破回测：按规则模拟买卖、统计 |
 | `stocks.py` | 美股日线（Yahoo / Stooq）、Bitget 美股代币核对、季度交割日 |
 | `sentiment.py` | BTC 账户情绪反转模拟盘 |
+| `chainlink.py` | 读 Chainlink BTC/USD 实时价格（官方判输赢的来源），给涨跌预测模型当开场价和现价；读不到就退回 Bitget |
 | `predict15.py` | BTC 15 分钟涨跌预测模拟盘 |
 | `dual1h.py` | 双指标 1 小时模拟盘 |
 | `alerts.py` | 微信提醒（Server酱 / PushPlus / 企业微信） |

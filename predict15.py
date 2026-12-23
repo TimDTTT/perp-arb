@@ -100,7 +100,11 @@ def event(rs, mins):
             result = "涨"
         elif px.get("down", 0) >= 0.99 and px.get("up", 1) <= 0.01:
             result = "跌"
-    return dict(slug=slug, title=ev[0].get("title"), end=_iso_ms(end) if end else None, result=result,
+    try:
+        ptb = float((_js(ev[0].get("eventMetadata")) or {}).get("priceToBeat"))      # 官方开场价，场次结束后才公布
+    except (TypeError, ValueError, AttributeError):
+        ptb = None
+    return dict(slug=slug, ptb=ptb, title=ev[0].get("title"), end=_iso_ms(end) if end else None, result=result,
                 tokens=dict(zip(names, _js(mk["clobTokenIds"]))),
                 rule=(mk.get("description") or ev[0].get("description") or "")[:3000],
                 source=mk.get("resolutionSource") or ev[0].get("resolutionSource") or "")
@@ -201,7 +205,7 @@ def close_round(b, now, length, by_t):
     for o in b.get("waiting", []):
         last = by_t.get(o["round"] + length - M)
         if o.get("p_end") is None and last and now >= o["round"] + length + 30_000:
-            o["p_end"], o["bg"] = last[2], "涨" if last[2] >= o["p_start"] else "跌"
+            o["p_end"], o["bg"] = last[2], "涨" if last[2] >= o.get("bg_start", o["p_start"]) else "跌"
             changed = True
     return changed
 

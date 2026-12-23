@@ -27,6 +27,7 @@ from aiohttp import web
 import alerts
 import bitget_funding
 import breakout
+import chainlink
 import predict15
 import sentiment
 import stocks
@@ -61,6 +62,7 @@ class App:
         self.bo = dict(state="idle", progress="", started=None, finished=None, error=None, result=None)  # 放量突破回测
         self.sent = dict(acc={k: sentiment.new_account() for k in sentiment.SOURCES}, ratios={}, price=None,
                          errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
+        self.chainlink = chainlink.Feed()                                                # 官方判输赢用的价格
         self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
                      for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
         self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], now=None,
@@ -102,7 +104,7 @@ class App:
             asyncio.create_task(self._funding_history_loop()),
             asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
             asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop()),
-            asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p60_loop()), asyncio.create_task(self._p15_calib_loop()),
+            asyncio.create_task(self._chainlink_loop()), asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p60_loop()), asyncio.create_task(self._p15_calib_loop()),
             asyncio.create_task(self._dual_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
@@ -423,7 +425,8 @@ class App:
     def _predict_save(self, P, mins):
         path = os.path.join(self.data_dir, f"predict{mins}.json")
         with open(path + ".tmp", "w") as f:
-            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], official_only=True), f)
+            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], official_only=True,
+                           used=P.get("used", [])[-500:], ptb=P.get("ptb", [])[-2000:]), f)
         os.replace(path + ".tmp", path)
 
     def _predict_load(self, P, mins):
@@ -440,9 +443,14 @@ class App:
                 if not os.path.exists(bak):
                     shutil.copyfile(path, bak)
             P["book"], P["snaps"] = book, saved.get("snaps", [])
+            P["used"], P["ptb"] = saved.get("used", []), saved.get("ptb", [])
         except (ValueError, KeyError, TypeError):
             log.exception("%s 分钟账本读不出来，原文件改名保留，从头记账", mins)
             os.replace(path, f"{path}.bad-{int(time.time())}")
+
+    async def _chainlink_loop(self):
+        if not self.args.demo:
+            await self.chainlink.run()
 
     async def _p15_loop(self):
         await self._predict_loop(self.p15, self._p15_cfg(), 15)
@@ -487,6 +495,9 @@ class App:
                 break
             if ev and ev["result"]:
                 p.apply_official(P["book"], P["snaps"], r, ev["result"], now)
+                u = next((u for u in P.get("used", []) if u[0] == r), None)
+                if u and ev.get("ptb"):                          # 官方事后公布的开场价，用来核对我们用的开场价
+                    P.setdefault("ptb", []).append([r, u[1], ev["ptb"], u[2]])
                 tried.pop(r); changed = True
         return changed
 
@@ -525,16 +536,26 @@ class App:
                     P["errors"]["market"] = "这一场没有卖单" if ev else "Polymarket 上没找到这一场"
             except Exception as ex:
                 P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
-            p_start, p_now = first[1], cs[-1][2]
+            p_start, p_now, px = first[1], cs[-1][2], "bitget"
+            cl = self.chainlink.prices(rs, now)                  # 读得到就用官方同源的 Chainlink 价格
+            if cl:
+                p_start, p_now, px = *cl, "chainlink"
+            used = P.setdefault("used", [])
+            if used and used[-1][0] == rs:
+                used[-1] = [rs, p_start, px]
+            else:
+                used.append([rs, p_start, px])
             sig = p.sigma_1m([c[2] for c in done[-241:]])
             left = (rs + L - now) / p.M
             prob = p.prob_up(p_start, p_now, sig, left)
             k = int((now - rs) // p.M)
             if k in (mins // 3, mins * 2 // 3) and mkt and not any(x["round"] == rs and x["k"] == k for x in P["snaps"][-4:]):
-                P["snaps"].append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
+                P["snaps"].append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None, px=px))
                 changed = True
-            changed |= p.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, L)
-            P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4), market=mkt, t=now)
+            if p.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, L):
+                b["open"].update(px=px, bg_start=first[1])
+                changed = True
+            P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4), market=mkt, t=now, px=px)
         if changed:
             self._predict_save(P, mins)
         if await self._predict_official(run, P, mins, now):
@@ -639,11 +660,17 @@ class App:
         return self._predict_json(self.p15, self._p15_cfg(), 15)
 
     def _predict_json(self, P, cfg, mins):
+        cs = [x for x in P["snaps"] if x.get("px") == "chainlink"]
+        ct = [t for t in P["book"]["trades"] if t.get("px") == "chainlink" and t.get("src") == "官方"]
+        diff = {k: [abs(a - o) for _, a, o, px in P.get("ptb", []) if px == k] for k in ("chainlink", "bitget")}
+        cl = dict(live=predict15.snapshot_stats(cs), trades=len(ct), wins=sum(t["win"] for t in ct), pnl=round(sum(t["pnl"] for t in ct), 2),
+                  status=self.chainlink.status(int(time.time() * 1000)),
+                  ptb={k: [len(v), round(sum(v) / len(v), 2)] for k, v in diff.items() if v})
         b = P["book"]
         return web.json_response(dict(now=P["now"], stats=predict15.book_stats(b), open=b["open"],
                                       trades=b["trades"][-40:][::-1], curve=b["curve"][-3000:],
                                       start_cash=b["start_cash"], live=predict15.snapshot_stats(P["snaps"]),
-                                      calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, mins=mins, official=P.get("official"),
+                                      calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, mins=mins, official=P.get("official"), chainlink=cl,
                                       checks=predict15.check_stats(b, P["snaps"]), waiting=b.get("waiting", []),
                                       server_now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
 
