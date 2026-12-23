@@ -213,6 +213,25 @@ def enter_reverse(rb, o, mkt, cfg):
     return True
 
 
+def compare(b, rb, mins):
+    """正向和反向的直接对比：只算两边都买了、都已按官方结果结算的同一批场次，逐场对齐。"""
+    f = {t["round"]: t for t in b["trades"] if t.get("src") == "官方"}
+    pairs = sorted(((f[t["round"]], t) for t in rb["trades"] if t.get("src") == "官方" and t["round"] in f), key=lambda x: x[0]["round"])
+    def side(k):
+        ts = [x[k] for x in pairs]
+        return dict(pnl=round(sum(t["pnl"] for t in ts), 2), wins=sum(t["win"] for t in ts),
+                    avg_price=round(statistics.fmean(t["price"] for t in ts), 3) if ts else None)
+    cf = cr = 0.0
+    curve = [[pairs[0][0]["round"], 0.0, 0.0]] if pairs else []
+    for a, r in pairs:
+        cf += a["pnl"]; cr += r["pnl"]
+        curve.append([a["round"] + mins * M, round(cf, 2), round(cr, 2)])
+    start = min([t["round"] for t in [*rb["trades"], *rb.get("waiting", []), *([rb["open"]] if rb["open"] else [])]], default=None)
+    return dict(n=len(pairs), fwd=side(0), rev=side(1), curve=curve[-3000:], since=start,
+                before=sum(start is None or r < start for r in f), waiting=len(rb.get("waiting", [])) + bool(rb["open"]),
+                rows=[[a["round"], a["result"], a["side"], a["price"], a["pnl"], r["side"], r["price"], r["pnl"]] for a, r in pairs[-60:][::-1]])
+
+
 def close_round(b, now, length, by_t):
     """时间到了：把持仓移到"等官方结果"，顺便记下 Bitget 的结束价和它判的结果（只用来对比）。返回是否有变化。"""
     changed = False
@@ -326,7 +345,7 @@ def snapshot_stats(snaps):
                 avg_spread=round(statistics.fmean(x["up"] + x["down"] - 1 for x in done), 4))
 
 
-def demo_run(candles, cfg, seed=9, mins=15):
+def demo_run(candles, cfg, seed=9, mins=15, rev=None):
     """演示：拿假行情，假装市场价格 = 模型概率加一点噪声，跑一遍模拟盘。"""
     import random
     rng, ROUND = random.Random(seed), mins * M
@@ -350,12 +369,15 @@ def demo_run(candles, cfg, seed=9, mins=15):
             mkt = {"up": (round(m + 0.01, 2), 500), "down": (round(1 - m + 0.01, 2), 500), "slug": "demo"}
             if k in (mins // 3, mins * 2 // 3):
                 snaps.append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
-            maybe_enter(b, now, rs, p_start, closes[ik], prob, mkt, cfg, ROUND)
+            if maybe_enter(b, now, rs, p_start, closes[ik], prob, mkt, cfg, ROUND) and rev is not None:
+                enter_reverse(rev, b["open"], mkt, cfg)
         p_end = closes[idx[rs + ROUND - M]]
         for x in snaps:
             if x["round"] == rs:
                 x["result"] = "涨" if p_end >= p_start else "跌"
         settle(b, rs, p_start, p_end, rs + ROUND)
-    for x in [*snaps, *b["trades"]]:
+        if rev is not None:
+            settle(rev, rs, p_start, p_end, rs + ROUND)
+    for x in [*snaps, *b["trades"], *(rev["trades"] if rev else [])]:
         x["src"] = "官方"
     return b, snaps

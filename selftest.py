@@ -925,6 +925,9 @@ def test_predict60():
                 assert len(r["trades"]) == 1 and r["trades"][0]["side"] == "down" and r["trades"][0]["win"] and r["trades"][0]["src"] == "官方"
                 assert abs(r["trades"][0]["pnl"] - (49.25 / 0.62 - 50)) < 1e-3 and r["open"]["side"] == "up" and r["open"]["price"] == 0.40
                 assert abs(r["cash"] - (2000 + 49.25 / 0.62 - 50 - 50)) < 1e-3 and len(b["trades"]) == 2, "两个账本互不影响"
+                cp = p.compare(b, r, mins)                        # 只比两边都结算的同一场；更早的旧交易不算
+                assert cp["n"] == 1 and cp["fwd"]["pnl"] == -50 and abs(cp["rev"]["pnl"] - 29.44) < 0.01 and cp["before"] == 1 and cp["waiting"] == 1
+                assert cp["curve"] == [[rs, 0.0, 0.0], [rs + L, -50.0, cp["rev"]["pnl"]]] and cp["rows"][0][:3] == [rs, "跌", "up"], cp
                 c = p.check_stats(b, P["snaps"])
                 assert c["n"] == 2 and c["diff"] == 2 and c["old"] == 0 and c["big"] == 2 and c["big_pnl"] == -100, c
             try:

@@ -465,7 +465,8 @@ class App:
         15 分钟和 1 小时各跑一份，账本、文件都分开。"""
         loop, p, t = asyncio.get_running_loop(), predict15, int(time.time() * 1000)
         if self.args.demo:
-            P["book"], P["snaps"] = p.demo_run(p.demo_candles(9 * 1440 if mins == 60 else 3 * 1440, 12 if mins == 60 else 5), cfg, mins=mins)
+            P["rev"] = p.new_book(cfg["start_cash"])
+            P["book"], P["snaps"] = p.demo_run(p.demo_candles(9 * 1440 if mins == 60 else 3 * 1440, 12 if mins == 60 else 5), cfg, mins=mins, rev=P["rev"])
             P["calib"], P["calib_t"] = p.calibrate(p.demo_candles(), mins=mins), t
             P["now"] = dict(round=t // (mins * p.M) * mins * p.M, p_start=87000.0, p_now=87060.0, sigma=0.0007, left=7.0, prob=0.645,
                             t=t, market=dict(up=[0.61, 300], down=[0.41, 300], slug="demo"))
@@ -678,8 +679,7 @@ class App:
                                       trades=b["trades"][-40:][::-1], curve=b["curve"][-3000:],
                                       start_cash=b["start_cash"], live=predict15.snapshot_stats(P["snaps"]),
                                       calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, mins=mins, official=P.get("official"), chainlink=cl,
-                                      rev=dict(stats=predict15.book_stats(rb), curve=rb["curve"][-3000:], start_cash=rb["start_cash"],
-                                               waiting=len(rb.get("waiting", [])) + bool(rb["open"]), trades=rb["trades"][-15:][::-1]),
+                                      compare=predict15.compare(b, rb, mins),
                                       checks=predict15.check_stats(b, P["snaps"]), waiting=b.get("waiting", []),
                                       server_now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
 

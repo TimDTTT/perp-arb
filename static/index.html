@@ -381,17 +381,23 @@
   <!-- ======================= BTC 15 分钟涨跌预测 ======================= -->
   <section id="p15">
     <div class="row" style="margin-bottom:12px"><div class="seg" id="pqSeg"><button data-k="15" class="on">15 分钟</button><button data-k="60">1 小时</button></div></div>
-    <div class="sub">BTC 涨跌预测市场的模拟盘：每 <span class="pqM"></span>一场，两种场次分开记账。模型算上涨概率，和 Polymarket 上的真实买入价比，便宜才买，持有到结算。只模拟，不下单。</div>
-    <div class="verdict" id="pqVerdict" style="margin:0 0 14px"></div>
+    <div class="sub">同样的场次、同一时刻：<b style="color:var(--series)">正向</b>按原策略买，<b style="color:#9864ff">反向</b>买相反的一边。每笔 50 U，按官方结果结算。只模拟，不下单。</div>
+    <div class="verdict" id="pqCmpV" style="margin:0 0 14px"></div>
+    <div class="bgcols" id="pqCmpCards"></div>
+    <div class="card panel"><h2>累计盈亏<span class="s">同一批场次、同一条时间线，U</span></h2>
+      <div class="legend2"><span><i style="background:var(--series)"></i>正向</span><span><i style="background:#9864ff"></i>反向</span></div><div id="pqCmpCurve"></div></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">逐场对比<span class="s">最近 60 场</span></h2><table>
+      <thead><tr><th>场次</th><th class="l">官方结果</th><th class="l">正向买</th><th>正向盈亏<span class="s">U</span></th><th class="l">反向买</th><th>反向盈亏<span class="s">U</span></th></tr></thead>
+      <tbody id="pqCmpTr"></tbody></table></div>
+    <details id="pqMore" style="margin-top:6px"><summary style="cursor:pointer;color:var(--ink-2);padding:10px 2px;font-size:13px">更多细节：这一场、模型、正向账本全部记录、规则（每 <span class="pqM"></span>一场）</summary>
+    <div class="verdict" id="pqVerdict" style="margin:8px 0 14px"></div>
     <div class="bgcols">
       <div class="card panel" id="pqNow"></div>
       <div class="card panel"><h2>模型准不准<span class="s" id="pqCalS">历史检验：模型说 x% 的时候，实际涨了多少</span></h2><div id="pqCal"></div></div>
     </div>
     <div class="tiles" id="pqTiles"></div>
-    <div class="card panel"><h2>模拟资金<span class="s">起始 2,000 U，每笔 50 U，持有到结算</span></h2><div id="pqCurve"></div></div>
-    <div class="card panel"><h2>反向账本<span class="s">主账本每次买入的同一时刻，买相反的一边 · 单独 2,000 U，每笔 50 U</span></h2>
-      <div id="pqRev" style="font-size:13px;line-height:1.9;margin-bottom:8px"></div><div id="pqRevCurve"></div></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">模拟交易记录<span class="s">主账本，最近 40 笔</span></h2><table>
+    <div class="card panel"><h2>正向账本的资金<span class="s">全部记录 · 起始 2,000 U，每笔 50 U，持有到结算</span></h2><div id="pqCurve"></div></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">正向账本交易记录<span class="s">最近 40 笔</span></h2><table>
       <thead><tr><th>场次</th><th class="l">买</th><th>买入价<span class="s">= 市场认为的概率</span></th><th>模型概率</th><th>便宜了</th><th>还剩<span class="s">分钟</span></th><th>开场价</th><th>结束价</th><th class="l">结果</th><th>盈亏<span class="s">U，含手续费</span></th></tr></thead>
       <tbody id="pqTr"></tbody></table></div>
     <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
@@ -401,6 +407,7 @@
       <br><b style="color:var(--ink);font-weight:500">真正的关键：</b>胜率高没有意义，买 0.8 的大热门，赢了只赚 0.2、输了亏 0.8。能不能赚钱只看一件事——<b style="color:var(--ink)">模型算的概率比市场价格更准</b>。上面"模型 vs 市场"那一栏就是在实时比这个：分数越低越准。
       <br><b style="color:var(--ink);font-weight:500">数据：</b>开场价和现价优先用 Chainlink（官方判输赢的同一个来源），读不到时退回 Bitget BTCUSDT；平时波动始终用 Bitget 的 1 分钟 K 线算；市场价格读 Polymarket 公开的盘口（同类市场，Predict.fun 需要账号才能读）。<span id="pqSettle"></span>
     </div>
+    </details>
   </section>
 
   <!-- ======================= 双指标 1 小时模拟盘 ======================= -->
@@ -1241,6 +1248,22 @@ function calChart(el, cal) {
 }
 function renderP15() {
   if (!PQ) return;
+  // ---- 正向 vs 反向：只比两边都结算了的同一批场次
+  const CP = PQ.compare || { n: 0, fwd: {}, rev: {}, curve: [], rows: [] }, RV = "#9864ff";
+  const sd = s => `<b class="${s === "up" ? "pos" : "neg"}">${s === "up" ? "涨" : "跌"}</b>`, nn = v => `<b class="${cls(v)}">${fmt(v, 2, true)} U</b>`;
+  const card = (name, color, d) => `<div class="card panel" style="border-top:3px solid ${color}"><h2 style="color:${color}">${name}</h2>
+      <div style="font:600 34px var(--mono);margin:8px 0 10px" class="${CP.n ? cls(d.pnl) : "muted"}">${CP.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
+      <div style="font-size:13px;color:var(--ink-2)">${CP.n ? `${CP.n} 场，赢 <b style="color:var(--ink)">${d.wins}</b> 场 · 胜率 <b style="color:var(--ink)">${fmt(d.wins / CP.n * 100, 0)}%</b> · 保本需要 ${fmt(d.avg_price / (1 - PQ.cfg.fee_pct / 100) * 100, 0)}%` : "还没有结算的场次"}</div></div>`;
+  $("pqCmpCards").innerHTML = card("正向 · 按原策略买", "var(--series)", CP.fwd) + card("反向 · 买相反的一边", RV, CP.rev);
+  $("pqCmpV").innerHTML = (!CP.n ? `还没有两边都结算的场次。反向账本${CP.since ? "从 " + dtm(CP.since) + " 开始记" : "从这一版开始记"}，每场结束、官方公布结果后这里就会有对比。`
+      : `同样的 <b>${CP.n}</b> 场：正向 ${nn(CP.fwd.pnl)}，反向 ${nn(CP.rev.pnl)}。` + (CP.n < 200 ? `不到 200 场，差距可能只是运气，<b>先不下结论</b>。` : `已满 200 场，可以看结论了。`)) +
+    (CP.waiting ? `<br><span class="muted">另有 ${CP.waiting} 场已买入，在等结果。</span>` : "") +
+    (CP.before ? `<br><span class="muted">正向更早的 ${CP.before} 笔发生在反向账本开始之前，不在这个对比里（在下面"更多细节"）。</span>` : "");
+  tsLines($("pqCmpCurve"), [{ name: "正向", color: C.series, pts: CP.curve.map(x => [x[0], x[1]]) }, { name: "反向", color: RV, pts: CP.curve.map(x => [x[0], x[2]]) }],
+    { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有两边都结算的场次" });
+  $("pqCmpTr").innerHTML = CP.rows.map(r => `<tr><td>${dtm(r[0])}</td><td class="l">${r[1]}</td><td class="l">${sd(r[2])} @ ${fmt(r[3], 2)}</td><td class="${cls(r[4])}"><b>${fmt(r[4], 2, true)}</b></td>
+      <td class="l">${sd(r[5])} @ ${fmt(r[6], 2)}</td><td class="${cls(r[7])}"><b>${fmt(r[7], 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="6" class="empty">还没有两边都结算的场次</td></tr>`;
+  $("pqMore").ontoggle = () => { if ($("pqMore").open) renderP15(); };
   const N = PQ.now, st = PQ.stats || {}, CL = PQ.chainlink || {}, useCL = !!(CL.live && CL.live.n), lv = useCL ? CL.live : PQ.live || {}, cb = PQ.calib, hr = PQ.mins === 60, RM = PQ.mins * 60000;
   document.querySelectorAll(".pqM").forEach(e => e.textContent = hr ? "1 小时" : "15 分钟");
   $("pqWin").textContent = `${PQ.cfg.min_left}～${PQ.cfg.max_left}`;
@@ -1297,13 +1320,6 @@ function renderP15() {
   lineChart($("pqCurve"), { xs: cv.map(p => p[0]), ys: cv.map(p => p[1] - PQ.start_cash), area: true, zero: true, height: 220, padR: 70, color: C.series,
     yfmt: v => fmt(v, 0), lastTag: cv.length ? { text: fmt(cv[cv.length - 1][1] - PQ.start_cash, 0, true) + " U", color: cv[cv.length - 1][1] >= PQ.start_cash ? C.pos : C.neg } : null,
     tipFn: i => `${dtm(cv[i][0])}<br>累计 ${fmt(cv[i][1] - PQ.start_cash, 2, true)} U`, empty: "还没有结算的交易" });
-  const R = PQ.rev || {}, rs_ = R.stats || {}, rc = R.curve || [];
-  $("pqRev").innerHTML = !rs_.n ? `还没有结算的交易${R.waiting ? `（${R.waiting} 笔在等结果）` : ""}。从这一版开始记，之前的交易没有记下另一边的价格，不能补。`
-    : `${rs_.n} 笔，胜率 <b>${pct(rs_.win, 0)}</b>，平均买入价 ${fmt(rs_.avg_price, 2)}（胜率要高过买入价再加手续费才不亏），盈亏 <b class="${cls(rs_.pnl)}">${fmt(rs_.pnl, 2, true)} U</b>` +
-      `${R.waiting ? `，另有 ${R.waiting} 笔在等结果` : ""}。<br><span class="muted">${rs_.n < 200 ? "不到 200 笔，赚了亏了都可能只是运气，先不下结论。" : "已满 200 笔，可以看结论了。"}反向买的多是热门的一边：赢的时候赚得少，输一次亏 50 U。</span>`;
-  lineChart($("pqRevCurve"), { xs: rc.map(p => p[0]), ys: rc.map(p => p[1] - R.start_cash), area: true, zero: true, height: 170, padR: 70, color: "#9864ff", yfmt: v => fmt(v, 0),
-    lastTag: rc.length ? { text: fmt(rc[rc.length - 1][1] - R.start_cash, 0, true) + " U", color: rc[rc.length - 1][1] >= R.start_cash ? C.pos : C.neg } : null,
-    tipFn: i => `${dtm(rc[i][0])}<br>累计 ${fmt(rc[i][1] - R.start_cash, 2, true)} U`, empty: "还没有结算的交易" });
   $("pqTr").innerHTML = (PQ.trades || []).map(t => `<tr><td>${dtm(t.round)}</td><td class="l"><b class="${t.side === "up" ? "pos" : "neg"}">${t.side === "up" ? "涨" : "跌"}</b></td>
       <td>${fmt(t.price, 2)}</td><td>${fmt(t.p_model * 100, 0)}%</td><td>${fmt(t.edge * 100, 1)} 点</td><td>${fmt(t.left, 1)}</td>
       <td>${fmt(t.p_start, 1)}</td><td>${isNum(t.p_end) ? fmt(t.p_end, 1) : "—"}</td><td class="l">${t.result}${t.src !== "官方" ? '<span class="muted">（待核对）</span>' : t.bg && t.bg !== t.result ? '<span class="warn">（Bitget 判反）</span>' : ""}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
