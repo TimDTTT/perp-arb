@@ -885,9 +885,9 @@ def test_predict60():
             s._predict_load(P, mins)
             assert json.load(open(f"{d}/predict{mins}.before-official.json"))["book"]["cash"] == 2048.5
             assert p.snapshot_stats(P["snaps"])["n"] == 0 and p.check_stats(P["book"], P["snaps"])["old"] == 1
-            clock, official = [0], {}
+            clock, official, lag = [0], {}, [0]
             p.fetch_1m_recent = lambda: [(t, 100 + (t // p.M % 2) * .01, 100.05 + (t // p.M % 2) * .01)
-                                         for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
+                                         for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] - lag[0] + 1, p.M)]
             p.event = lambda r, m: dict(title="t", source="s", rule="r", result=official.get(r), end=r + L)
             p.market = lambda r, e, m: dict(up=(0.40, 1e6), down=(0.62, 1e6), slug="x")
             appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
@@ -898,6 +898,9 @@ def test_predict60():
                 b = P["book"]
                 await step(1); assert not b["open"], "太早不买"
                 official[r_old] = "跌"
+                lag[0] = 4 * p.M
+                await step(mins / 3); assert not b["open"] and "延迟" in P["errors"]["price"], "价格太旧不买"
+                lag[0] = 0
                 await step(mins / 3)
                 assert b["open"]["side"] == "up" and len(P["snaps"]) == 2
                 await step(mins / 3 + 11)                        # 旧记录 10 分钟后再问一次

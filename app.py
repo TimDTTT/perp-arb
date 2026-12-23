@@ -509,6 +509,9 @@ class App:
         # 这一场
         rs = now // L * L
         first, done = by_t.get(rs), [c for c in cs if c[0] + p.M <= now]
+        if now - cs[-1][0] > 2 * p.M:                            # 最新一根 K 线太旧：价格没更新，这一轮不算也不买
+            P["errors"]["price"] = f"Bitget 价格延迟了 {(now - cs[-1][0]) // 1000} 秒，暂停买入"
+            first = None
         if first and len(done) > 240:
             mkt = None
             try:
