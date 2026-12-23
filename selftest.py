@@ -836,6 +836,76 @@ def test_predict15():
     print("ok  BTC 15 分钟预测：概率、入场条件、结算、校准")
 
 
+def test_predict60():
+    import asyncio
+    import json
+    import tempfile
+    import types
+    import app as appmod
+    import predict15 as p
+    H, rs = p.HOUR, 500_000 * p.HOUR
+    # 官方信息解析 + 结束时间核对
+    ev = [dict(title="t", markets=[dict(outcomes='["Up","Down"]', clobTokenIds='["a","b"]', endDate="2026-12-23T03:00:00Z",
+                                        closed=True, outcomePrices='["0","1"]', description="规则", resolutionSource="src")])]
+    old, r0 = p.collector.http_json, 1797991200_000
+    seen = []
+    def fake(url, *a):
+        seen.append(url)
+        return ev if "gamma" in url else dict(asks=[dict(price="0.6", size="9"), dict(price="0.55", size="7")])
+    p.collector.http_json = fake
+    try:
+        e = p.event_1h(r0)
+        assert e["result"] == "跌" and e["end"] == r0 + H and "btc-updown-1h-1797991200" in seen[0]
+        assert p.market_1h(r0, e)["up"] == (0.55, 7.0)
+        try:
+            p.market_1h(r0 - H, e); assert False
+        except RuntimeError:
+            pass
+        ev[0]["markets"][0].update(outcomePrices='["0.5","0.5"]')
+        assert p.event_1h(r0)["result"] is None, "没公布就不能当结果"
+    finally:
+        p.collector.http_json = old
+    # 官方优先；10 分钟内等，之后才用 Bitget
+    assert p.decide_1h(rs, rs + H - 1, "涨", "涨") is None
+    assert p.decide_1h(rs, rs + H + p.M, None, "涨") is None
+    assert p.decide_1h(rs, rs + H + p.M, "跌", "涨") == ("跌", "官方")
+    assert p.decide_1h(rs, rs + H + 10 * p.M, None, "涨") == ("涨", "Bitget")
+    # 走一遍真实循环：第 20 分钟买入 → 结束后按官方结算（和 Bitget 相反）→ 存盘；15 分钟的状态不动
+    with tempfile.TemporaryDirectory() as d:
+        s = types.SimpleNamespace(cfg={}, data_dir=d, args=types.SimpleNamespace(demo=False), p15="不许动")
+        s.p60 = dict(book=p.new_book(), snaps=[], checks=[], now=None, official=None, errors={})
+        s._p60_save = lambda: appmod.App._p60_save(s)
+        cfg = appmod.App._p60_cfg(s)
+        assert (cfg["min_left"], cfg["max_left"]) == (8.0, 48.0)
+        clock, official = [0], [None]
+        names = ("fetch_1m_recent", "event_1h", "market_1h")
+        keep, keep_time = [getattr(p, n) for n in names], appmod.time
+        p.fetch_1m_recent = lambda: [(t, 100 + (t // p.M % 2) * .01, 100.05 + (t // p.M % 2) * .01)
+                                     for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
+        p.event_1h = lambda r: dict(title="t", source="s", rule="r", result=official[0], end=r + H)
+        p.market_1h = lambda r, e: dict(up=(0.40, 1e6), down=(0.62, 1e6), slug="x")
+        appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
+        async def step(minute):
+            clock[0] = rs + minute * p.M
+            await appmod.App._p60_step(s, asyncio.get_running_loop(), cfg)
+        async def go():
+            await step(5); assert not s.p60["book"]["open"], "剩 55 分钟，太早"
+            await step(20); assert s.p60["book"]["open"]["side"] == "up" and len(s.p60["snaps"]) == 1, s.p60
+            await step(61); assert s.p60["book"]["open"], "官方没公布，继续等"
+            official[0] = "跌"
+            await step(63)
+        try:
+            asyncio.run(go())
+        finally:
+            appmod.time = keep_time
+            for n, f in zip(names, keep):
+                setattr(p, n, f)
+        t = s.p60["book"]["trades"][0]
+        assert t["src"] == "官方" and not t["win"] and t["pnl"] == -50 and s.p60["snaps"][0]["result"] == "跌" and s.p15 == "不许动"
+        assert s.p60["checks"][-1] == [rs, "跌", "涨"] and json.load(open(d + "/predict60.json"))["book"]["trades"]
+    print("ok  BTC 1 小时涨跌：官方结果、结束时间核对、入场窗口、单独记账")
+
+
 def test_dual1h():
     import copy
     import json
@@ -892,4 +962,5 @@ if __name__ == "__main__":
     test_sentiment()
     test_predict15()
     test_dual1h()
+    test_predict60()
     print("全部通过")

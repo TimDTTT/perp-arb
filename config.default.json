@@ -104,6 +104,14 @@
   "sentiment": {
     "taker_bps": 6
   },
+  "predict60": {
+    "stake": 50,
+    "start_cash": 2000,
+    "min_edge": 0.05,
+    "min_left": 8,
+    "max_left": 48,
+    "fee_pct": 1.5
+  },
   "predict15": {
     "stake": 50,
     "start_cash": 2000,
