@@ -63,7 +63,7 @@ class App:
                          errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
         self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
                      for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
-        self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], checks=[], now=None,
+        self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], now=None,
                         calib=None, calib_t=None, official=None, errors={})      # BTC 1 小时涨跌模拟盘，和 15 分钟分开记账
         self.p15 = dict(book=predict15.new_book(self.cfg.get("predict15", {}).get("start_cash", 2000.0)), snaps=[],
                         now=None, calib=None, calib_t=None, errors={}, rounds=[])        # BTC 15 分钟预测模拟盘
@@ -416,132 +416,82 @@ class App:
         return dict(dict(stake=50.0, start_cash=2000.0, min_edge=0.05, min_left=2.0, max_left=12.0, fee_pct=1.5),
                     **self.cfg.get("predict15", {}))
 
-    def _p15_save(self):
-        if self.args.demo:
-            return
-        P = self.p15
-        path = os.path.join(self.data_dir, "predict15.json")
-        with open(path + ".tmp", "w") as f:
-            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], rounds=P["rounds"][-2000:]), f)
-        os.replace(path + ".tmp", path)
-
-    async def _p15_loop(self):
-        """每 20 秒：Bitget BTC 1 分钟线 → 这一场的模型概率；Polymarket 这一场的买入价 → 够条件就模拟买入；
-        上一场结束后按 Bitget 价格结算。每场第 5、10 分钟记一次"模型 vs 市场"。"""
-        loop = asyncio.get_running_loop()
-        P, cfg = self.p15, self._p15_cfg()
-        if self.args.demo:
-            c = predict15.demo_candles(3 * 1440)
-            P["book"], P["snaps"] = predict15.demo_run(c, cfg)
-            P["calib"], P["calib_t"] = predict15.calibrate(predict15.demo_candles()), int(time.time() * 1000)
-            t = int(time.time() * 1000)
-            P["now"] = dict(round=t // predict15.ROUND * predict15.ROUND, p_start=87000.0, p_now=87060.0, sigma=0.0007,
-                            left=7.0, prob=0.645, t=t, market=dict(up=[0.61, 300], down=[0.41, 300], slug="demo"))
-            return
-        try:
-            with open(os.path.join(self.data_dir, "predict15.json")) as f:
-                saved = json.load(f)
-            P["book"], P["snaps"], P["rounds"] = saved["book"], saved.get("snaps", []), saved.get("rounds", [])
-        except (OSError, ValueError, KeyError):
-            pass
-        mkt_cache = {}
-        while True:
-            now = int(time.time() * 1000)
-            try:
-                cs = await loop.run_in_executor(None, predict15.fetch_1m_recent)
-                P["errors"].pop("price", None)
-            except Exception as ex:
-                P["errors"]["price"] = f"{type(ex).__name__}: {ex}"
-                await asyncio.sleep(20); continue
-            by_t = {c[0]: c for c in cs}
-            changed = False
-            # 结算：上一场（以及之前没结算的）
-            b = P["book"]
-            pending = ({b["open"]["round"]} if b["open"] else set()) | {x["round"] for x in P["snaps"][-10:] if x.get("result") is None}
-            for rs_prev in sorted(pending):
-                last = by_t.get(rs_prev + 14 * predict15.M)
-                if last and now >= rs_prev + predict15.ROUND + 30_000:
-                    first = by_t.get(rs_prev)
-                    p_start = b["open"]["p_start"] if b["open"] and b["open"]["round"] == rs_prev else (first[1] if first else None)
-                    if p_start:
-                        res = "涨" if last[2] >= p_start else "跌"
-                        for x in P["snaps"]:
-                            if x["round"] == rs_prev and x.get("result") is None:
-                                x["result"] = res
-                        P["rounds"].append([rs_prev, p_start, last[2], res])
-                        predict15.settle(b, rs_prev, p_start, last[2], now)
-                        changed = True
-            # 这一场
-            rs = now // predict15.ROUND * predict15.ROUND
-            first = by_t.get(rs)
-            done = [c for c in cs if c[0] + predict15.M <= now]
-            if first and len(done) > 240:
-                p_start, p_now = first[1], cs[-1][2]
-                sig = predict15.sigma_1m([c[2] for c in done[-241:]])
-                left = (rs + predict15.ROUND - now) / predict15.M
-                prob = predict15.prob_up(p_start, p_now, sig, left)
-                mkt = None
-                try:
-                    mkt = await loop.run_in_executor(None, predict15.polymarket_prices, rs)
-                    P["errors"].pop("market", None) if mkt else P["errors"].__setitem__("market", "Polymarket 上没找到这一场")
-                except Exception as ex:
-                    P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
-                k = int((now - rs) // predict15.M)
-                if k in (5, 10) and mkt and not any(x["round"] == rs and x["k"] == k for x in P["snaps"][-4:]):
-                    P["snaps"].append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
-                    changed = True
-                changed |= predict15.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg)
-                P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4),
-                                market=mkt, t=now)
-            if changed:
-                self._p15_save()
-            await asyncio.sleep(20)
-
-    # ---- 1 小时场次：单独的账本、单独的循环，不碰上面 15 分钟的任何状态
     def _p60_cfg(self):
         return dict(dict(stake=50.0, start_cash=2000.0, min_edge=0.05, min_left=8.0, max_left=48.0, fee_pct=1.5),
                     **self.cfg.get("predict60", {}))
 
-    def _p60_save(self):
-        P, path = self.p60, os.path.join(self.data_dir, "predict60.json")
+    def _predict_save(self, P, mins):
+        path = os.path.join(self.data_dir, f"predict{mins}.json")
         with open(path + ".tmp", "w") as f:
-            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], checks=P["checks"][-5000:]), f)
+            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], official_only=True), f)
         os.replace(path + ".tmp", path)
 
+    def _predict_load(self, P, mins):
+        """读账本。改版前的账本（按 Bitget 判输赢）先原样备份一份，再慢慢用官方结果核对。"""
+        path = os.path.join(self.data_dir, f"predict{mins}.json")
+        if not os.path.exists(path):
+            return
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+            book = dict(predict15.new_book(), **saved["book"])
+            if not saved.get("official_only"):
+                bak = path.replace(".json", ".before-official.json")
+                if not os.path.exists(bak):
+                    shutil.copyfile(path, bak)
+            P["book"], P["snaps"] = book, saved.get("snaps", [])
+        except (ValueError, KeyError, TypeError):
+            log.exception("%s 分钟账本读不出来，原文件改名保留，从头记账", mins)
+            os.replace(path, f"{path}.bad-{int(time.time())}")
+
+    async def _p15_loop(self):
+        await self._predict_loop(self.p15, self._p15_cfg(), 15)
+
     async def _p60_loop(self):
-        """每 20 秒一次，规则和 15 分钟的一样，只是入场窗口是剩 8～48 分钟，输赢以官方公布的为准。"""
-        loop, p = asyncio.get_running_loop(), predict15
-        P, cfg, t = self.p60, self._p60_cfg(), int(time.time() * 1000)
+        await self._predict_loop(self.p60, self._p60_cfg(), 60)
+
+    async def _predict_loop(self, P, cfg, mins):
+        """每 20 秒：Bitget 1 分钟线 → 模型概率；Polymarket 买入价 → 够条件就模拟买入；输赢只认官方公布的结果。
+        15 分钟和 1 小时各跑一份，账本、文件都分开。"""
+        loop, p, t = asyncio.get_running_loop(), predict15, int(time.time() * 1000)
         if self.args.demo:
-            c = p.demo_candles(9 * 1440, 12)
-            P["book"], P["snaps"] = p.demo_run(c, cfg, mins=60)
-            P["calib"], P["calib_t"] = p.calibrate(p.demo_candles(), mins=60), t
-            P["now"] = dict(round=t // p.HOUR * p.HOUR, p_start=87000.0, p_now=87130.0, sigma=0.0007, left=30.0, prob=0.65, t=t,
-                            market=dict(up=[0.62, 300], down=[0.40, 300], slug="demo"))
+            P["book"], P["snaps"] = p.demo_run(p.demo_candles(9 * 1440 if mins == 60 else 3 * 1440, 12 if mins == 60 else 5), cfg, mins=mins)
+            P["calib"], P["calib_t"] = p.calibrate(p.demo_candles(), mins=mins), t
+            P["now"] = dict(round=t // (mins * p.M) * mins * p.M, p_start=87000.0, p_now=87060.0, sigma=0.0007, left=7.0, prob=0.645,
+                            t=t, market=dict(up=[0.61, 300], down=[0.41, 300], slug="demo"))
             P["official"] = dict(title="演示场次", source="演示", rule="演示模式，没有真实规则")
             return
-        path = os.path.join(self.data_dir, "predict60.json")
-        if os.path.exists(path):
-            try:
-                with open(path) as f:
-                    saved = json.load(f)
-                P["book"], P["snaps"], P["checks"] = saved["book"], saved.get("snaps", []), saved.get("checks", [])
-            except (OSError, ValueError, KeyError, TypeError):
-                log.exception("1 小时账本读不出来，原文件改名保留，从头记账")
-                os.replace(path, f"{path}.bad-{t}")
-        await asyncio.sleep(7)                                   # 和 15 分钟的请求错开
+        self._predict_load(P, mins)
+        await asyncio.sleep(7 if mins == 60 else 0)              # 两种场次的请求错开
         while True:
             try:
-                await self._p60_step(loop, cfg)
+                await self._predict_step(loop, P, cfg, mins)
+                P["errors"].pop("loop", None)
             except Exception as ex:
                 P["errors"]["loop"] = f"{type(ex).__name__}: {ex}"
-                log.exception("1 小时涨跌模拟盘出错")
-            else:
-                P["errors"].pop("loop", None)
+                log.exception("%s 分钟涨跌模拟盘出错", mins)
             await asyncio.sleep(20)
 
-    async def _p60_step(self, loop, cfg):
-        p, P, b = predict15, self.p60, self.p60["book"]
+    async def _predict_official(self, run, P, mins, now):
+        """问官方：已经结束、还没核对的场次谁赢了。刚结束的每轮都问，久的 10 分钟问一次，一轮最多 8 场。"""
+        p, tried, changed, L = predict15, P.setdefault("tried", {}), False, mins * predict15.M
+        due = [r for r in p.unverified(P["book"], P["snaps"]) if now >= r + L
+               and (r not in tried or now - tried[r] >= (0 if now < r + L + 15 * p.M else 10 * p.M))]
+        for r in sorted(due, key=lambda r: (tried.get(r, 0), -r))[:8]:
+            tried[r] = now
+            try:
+                ev = await run(p.event, r, mins)
+                P["errors"].pop("official", None)
+            except Exception as ex:
+                P["errors"]["official"] = f"{type(ex).__name__}: {ex}"
+                break
+            if ev and ev["result"]:
+                p.apply_official(P["book"], P["snaps"], r, ev["result"], now)
+                tried.pop(r); changed = True
+        return changed
+
+    async def _predict_step(self, loop, P, cfg, mins):
+        p, b, L = predict15, P["book"], mins * predict15.M
         run = lambda f, *a: loop.run_in_executor(None, f, *a)
         try:
             cs = await run(p.fetch_1m_recent)
@@ -549,41 +499,23 @@ class App:
         except Exception as ex:
             P["errors"]["price"] = f"{type(ex).__name__}: {ex}"
             return
-        now, by_t, changed = int(time.time() * 1000), {c[0]: c for c in cs}, False
-        # 结算已经结束的场次
-        todo = {x["round"] for x in P["snaps"][-10:] if x.get("result") is None} | ({b["open"]["round"]} if b["open"] else set())
-        for r in sorted(todo):
-            if now < r + p.HOUR + 30_000:
-                continue
-            official = None
-            try:
-                ev = await run(p.event_1h, r)
-                official = ev and ev["result"]
-                P["errors"].pop("official", None)
-            except Exception as ex:
-                P["errors"]["official"] = f"{type(ex).__name__}: {ex}"
-            first, last = by_t.get(r), by_t.get(r + p.HOUR - p.M)
-            p0 = b["open"]["p_start"] if b["open"] and b["open"]["round"] == r else (first[1] if first else None)
-            bg = ("涨" if last[2] >= p0 else "跌") if last and p0 else None
-            got = p.decide_1h(r, now, official, bg)
-            if not got:
-                continue
-            for x in P["snaps"]:
-                if x["round"] == r and x.get("result") is None:
-                    x["result"] = got[0]
-            P["checks"].append([r, official, bg])
-            p.settle(b, r, p0, last[2] if last else None, now, *got)
-            changed = True
+        now, by_t = int(time.time() * 1000), {c[0]: c for c in cs}
+        changed = p.close_round(b, now, L, by_t)
+        for x in P["snaps"][-10:]:                               # 没交易的场次也记下 Bitget 判的结果，用来对比
+            f, e = by_t.get(x["round"]), by_t.get(x["round"] + L - p.M)
+            if not x.get("bg") and f and e and now >= x["round"] + L + 30_000:
+                x["bg"] = "涨" if e[2] >= f[1] else "跌"
+                changed = True
         # 这一场
-        rs = now // p.HOUR * p.HOUR
+        rs = now // L * L
         first, done = by_t.get(rs), [c for c in cs if c[0] + p.M <= now]
         if first and len(done) > 240:
             mkt = None
             try:
-                ev = await run(p.event_1h, rs)
+                ev = await run(p.event, rs, mins)
                 if ev:
                     P["official"] = {k: ev[k] for k in ("title", "source", "rule")}
-                    mkt = await run(p.market_1h, rs, ev)
+                    mkt = await run(p.market, rs, ev, mins)
                 if mkt:
                     P["errors"].pop("market", None)
                 else:
@@ -592,16 +524,18 @@ class App:
                 P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
             p_start, p_now = first[1], cs[-1][2]
             sig = p.sigma_1m([c[2] for c in done[-241:]])
-            left = (rs + p.HOUR - now) / p.M
+            left = (rs + L - now) / p.M
             prob = p.prob_up(p_start, p_now, sig, left)
             k = int((now - rs) // p.M)
-            if k in (20, 40) and mkt and not any(x["round"] == rs and x["k"] == k for x in P["snaps"][-4:]):
+            if k in (mins // 3, mins * 2 // 3) and mkt and not any(x["round"] == rs and x["k"] == k for x in P["snaps"][-4:]):
                 P["snaps"].append(dict(round=rs, k=k, prob=round(prob, 4), up=mkt["up"][0], down=mkt["down"][0], result=None))
                 changed = True
-            changed |= p.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, p.HOUR)
+            changed |= p.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, L)
             P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4), market=mkt, t=now)
         if changed:
-            self._p60_save()
+            self._predict_save(P, mins)
+        if await self._predict_official(run, P, mins, now):
+            self._predict_save(P, mins)
 
     async def _p15_calib_loop(self, every_s=6 * 3600):
         if self.args.demo:
@@ -696,20 +630,18 @@ class App:
         return web.json_response(dict(markets=out, now=now, mode="demo" if self.args.demo else "live"))
 
     async def api_predict60(self, req):
-        both = [c for c in self.p60["checks"] if c[1] and c[2]]
-        return self._predict_json(self.p60, self._p60_cfg(), mins=60, official=self.p60["official"],
-                                  checks=dict(n=len(both), diff=sum(c[1] != c[2] for c in both),
-                                              fallback=sum(not c[1] for c in self.p60["checks"])))
+        return self._predict_json(self.p60, self._p60_cfg(), 60)
 
     async def api_predict15(self, req):
-        return self._predict_json(self.p15, self._p15_cfg(), mins=15)
+        return self._predict_json(self.p15, self._p15_cfg(), 15)
 
-    def _predict_json(self, P, cfg, **extra):
+    def _predict_json(self, P, cfg, mins):
         b = P["book"]
         return web.json_response(dict(now=P["now"], stats=predict15.book_stats(b), open=b["open"],
                                       trades=b["trades"][-40:][::-1], curve=b["curve"][-3000:],
                                       start_cash=b["start_cash"], live=predict15.snapshot_stats(P["snaps"]),
-                                      calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, **extra,
+                                      calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, mins=mins, official=P.get("official"),
+                                      checks=predict15.check_stats(b, P["snaps"]), waiting=b.get("waiting", []),
                                       server_now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
 
     async def api_sentiment(self, req):

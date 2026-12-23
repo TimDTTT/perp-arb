@@ -1,8 +1,9 @@
 """
 BTC 15 分钟 / 1 小时涨跌预测 —— 模拟盘（只模拟，不下单）。两种场次各记各的账。
 
-1 小时场次和 15 分钟的区别：入场窗口按比例放大（剩 8～48 分钟）；输赢以官方公布的结果为准，
-  结束 10 分钟后还读不到才用 Bitget 价格代替并标出来；场次的官方结束时间对不上就不交易。
+两种场次的输赢都只认官方公布的结果：结束后先放进"等官方结果"，官方公布了才记账，不用 Bitget 价格代替。
+  模型的输入仍然是 Bitget 价格，它和官方价格可能差一点，所以会同时记下 Bitget 判的结果，用来统计两边有几场不一致。
+1 小时场次的入场窗口按比例放大（剩 8～48 分钟），并且官方结束时间对不上就不交易。
 
 市场规则（Polymarket / Predict.fun 这类"BTC 15 分钟涨跌"市场都一样）：
   每 15 分钟一场（按 UTC 整 15 分对齐）。结束时价格 ≥ 开始时价格 → "涨"赢，否则"跌"赢。
@@ -17,7 +18,6 @@ BTC 15 分钟 / 1 小时涨跌预测 —— 模拟盘（只模拟，不下单）
   1. 校准检验：用 Bitget 最近两周的 1 分钟 K 线，看模型说"70%"的时候，实际是不是 70% 会涨。
   2. 模拟交易：实时读 Polymarket 上这场的买入价（公开数据，不需要账号）。模型概率比买入价高出
      min_edge 以上才买，持有到结算，扣手续费。拿不到市场价格就不交易，只显示模型。
-价格用 Bitget BTCUSDT；官方结算用 Chainlink 的 BTC/USD，极少数价格贴得很近的场次结果可能不同。
 """
 import json
 import math
@@ -30,7 +30,6 @@ import collector
 M = 60_000
 ROUND = 15 * M
 HOUR = 60 * M
-OFFICIAL_WAIT = 10 * M      # 1 小时场次：结束后最多等官方结果这么久（下一场最早第 12 分钟才入场，不冲突）
 
 
 def phi(x):
@@ -76,26 +75,6 @@ def fetch_1m_history(days=14, cache=None):
     return [c for t, c in sorted(have.items()) if t >= now - days * 86_400_000 and t + M <= now]
 
 
-def polymarket_prices(round_start_ms):
-    """这一场 Polymarket "BTC 15 分钟涨跌" 的买入价：{"up": (价格, 可买数量), "down": (...), "slug": ...}。拿不到返回 None。"""
-    slug = f"btc-updown-15m-{round_start_ms // 1000}"
-    ev = collector.http_json(f"https://gamma-api.polymarket.com/events?slug={slug}", 10)
-    if not ev:
-        return None
-    mk = ev[0]["markets"][0]
-    outcomes = mk["outcomes"]; tokens = mk["clobTokenIds"]
-    outcomes = json.loads(outcomes) if isinstance(outcomes, str) else outcomes
-    tokens = json.loads(tokens) if isinstance(tokens, str) else tokens
-    out = {"slug": slug}
-    for name, tok in zip(outcomes, tokens):
-        book = collector.http_json(f"https://clob.polymarket.com/book?token_id={tok}", 10)
-        asks = [(float(a["price"]), float(a["size"])) for a in book.get("asks", [])]
-        if asks:
-            p = min(a[0] for a in asks)
-            out[name.lower()] = (p, sum(s for q, s in asks if q == p))
-    return out if "up" in out and "down" in out else None
-
-
 def _js(x):
     return json.loads(x) if isinstance(x, str) else x
 
@@ -104,10 +83,10 @@ def _iso_ms(s):
     return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def event_1h(rs):
-    """1 小时场次的官方信息（公开数据）。没有这一场返回 None。
+def event(rs, mins):
+    """这一场的官方信息（公开数据，不需要账号）。没有这一场返回 None。
     end 是官方结束时间；result 只有官方公布了才有（"涨"/"跌"）；rule/source 是官方规则原文和价格来源。"""
-    slug = f"btc-updown-1h-{rs // 1000}"
+    slug = f"btc-updown-{'1h' if mins == 60 else '15m'}-{rs // 1000}"
     ev = collector.http_json(f"https://gamma-api.polymarket.com/events?slug={slug}", 10)
     if not ev:
         return None
@@ -127,9 +106,9 @@ def event_1h(rs):
                 source=mk.get("resolutionSource") or ev[0].get("resolutionSource") or "")
 
 
-def market_1h(rs, ev):
-    """1 小时场次的买入价。官方结束时间不是"开场 + 60 分钟"就报错，不拿对不上的场次交易。"""
-    if ev["end"] != rs + HOUR:
+def market(rs, ev, mins):
+    """这一场的买入价：{"up": (价格, 可买数量), "down": (...), "slug": ...}；有一边没卖单返回 None。"""
+    if mins == 60 and ev["end"] != rs + HOUR:
         raise RuntimeError(f"官方结束时间对不上（{ev['title']}，{ev['end']}），不交易")
     out = {"slug": ev["slug"]}
     for side in ("up", "down"):
@@ -140,17 +119,6 @@ def market_1h(rs, ev):
         p = min(a[0] for a in asks)
         out[side] = (p, sum(s for q, s in asks if q == p))
     return out
-
-
-def decide_1h(rs, now, official, bitget):
-    """1 小时场次怎么定输赢：官方结果优先；结束 10 分钟后还没有才用 Bitget。返回 (结果, 来源) 或 None（继续等）。"""
-    if now < rs + HOUR:
-        return None
-    if official:
-        return official, "官方"
-    if bitget and now >= rs + HOUR + OFFICIAL_WAIT:
-        return bitget, "Bitget"
-    return None
 
 
 # ---------------------------------------------------------------- 校准检验（历史）
@@ -194,7 +162,7 @@ def new_book(cash=2000.0):
 
 
 def maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, ROUND=ROUND):
-    """mkt: polymarket_prices 的结果。满足条件就按卖一价买入。返回是否买了。"""
+    """mkt: market() 的结果。满足条件就按卖一价买入。返回是否买了。"""
     if b["open"] or b["last_round"] == rs or not mkt:
         return False
     left = (rs + ROUND - now) / M
@@ -224,17 +192,70 @@ def maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, ROUND=ROUND):
     return True
 
 
-def settle(b, rs, p_start, p_end, now, result=None, src=None):
+def close_round(b, now, length, by_t):
+    """时间到了：把持仓移到"等官方结果"，顺便记下 Bitget 的结束价和它判的结果（只用来对比）。返回是否有变化。"""
+    changed = False
+    if b["open"] and now >= b["open"]["round"] + length:
+        b.setdefault("waiting", []).append(b["open"]); b["open"] = None
+        changed = True
+    for o in b.get("waiting", []):
+        last = by_t.get(o["round"] + length - M)
+        if o.get("p_end") is None and last and now >= o["round"] + length + 30_000:
+            o["p_end"], o["bg"] = last[2], "涨" if last[2] >= o["p_start"] else "跌"
+            changed = True
+    return changed
+
+
+def unverified(b, snaps):
+    """还没有用官方结果核对的场次，包括改版之前按 Bitget 判的旧记录。"""
+    return {t["round"] for t in b.get("waiting", [])} | {t["round"] for t in b["trades"] if t.get("src") != "官方"} \
+        | {x["round"] for x in snaps if x.get("src") != "官方"}
+
+
+def apply_official(b, snaps, rs, result, now):
+    """官方公布了 rs 这一场：等结果的记账，按 Bitget 判过的旧记录改正。"""
+    def mark(o):
+        win = (o["side"] == "up") == (result == "涨")
+        o.update(result=result, win=win, pnl=round((o["shares"] if win else 0.0) - o["stake"], 4), src="官方")
+    for t in b["trades"]:
+        if t["round"] == rs and t.get("src") != "官方":
+            old = t["pnl"]
+            t.setdefault("bg", t["result"]); mark(t)
+            b["cash"] += t["pnl"] - old
+    for o in [o for o in b.get("waiting", []) if o["round"] == rs]:
+        mark(o); o["settled"] = now
+        b["cash"] += o["pnl"] + o["stake"]
+        b["waiting"].remove(o); b["trades"].append(o)
+    b["trades"] = b["trades"][-50_000:]
+    cash, b["curve"] = b["start_cash"], []
+    for t in b["trades"]:
+        cash += t["pnl"]; b["curve"].append([t["settled"], round(cash, 2)])
+    for x in snaps:
+        if x["round"] == rs and x.get("src") != "官方":
+            if x.get("result"):
+                x.setdefault("bg", x["result"])
+            x.update(result=result, src="官方")
+
+
+def check_stats(b, snaps):
+    """官方和 Bitget 有几场判得不一样；以及"便宜 20 个点以上"的交易按官方算是赚是亏。"""
+    pair = {x["round"]: (x["bg"], x["result"]) for x in [*snaps, *b["trades"]] if x.get("src") == "官方" and x.get("bg")}
+    big = [t for t in b["trades"] if t.get("src") == "官方" and t["edge"] >= 0.2]
+    return dict(n=len(pair), diff=sum(p != q for p, q in pair.values()), todo=len(unverified(b, snaps)),
+                old=sum(t.get("src") != "官方" for t in b["trades"]), waiting=len(b.get("waiting", [])),
+                big=len(big), big_pnl=round(sum(t["pnl"] for t in big), 2),
+                big_diff=sum(bool(t.get("bg")) and t["bg"] != t["result"] for t in big))
+
+
+def settle(b, rs, p_start, p_end, now):
     o = b["open"]
     if not o or o["round"] != rs:
         return False
-    up = result == "涨" if result else p_end >= p_start      # result：官方公布的输赢（只有 1 小时场次用）
+    up = p_end >= p_start
     win = (o["side"] == "up") == up
     payout = o["shares"] if win else 0.0
     b["cash"] += payout
     o.update(p_end=p_end, result="涨" if up else "跌", win=win, pnl=round(payout - o["stake"], 4), settled=now)
-    if src:
-        o["src"] = src
     b["trades"].append(o); b["trades"] = b["trades"][-5000:]
     b["open"] = None
     b["curve"].append([now, round(b["cash"], 2)])
@@ -249,7 +270,7 @@ def book_stats(b):
     l = [t for t in tr if not t["win"]]
     exp_wins = sum(t["p_model"] for t in tr)
     return dict(n=len(tr), win=round(len(w) / len(tr), 3), cash=round(b["cash"], 2),
-                pnl=round(b["cash"] + (b["open"]["stake"] if b["open"] else 0) - b["start_cash"], 2),
+                pnl=round(b["cash"] + (b["open"]["stake"] if b["open"] else 0) + sum(o["stake"] for o in b.get("waiting", [])) - b["start_cash"], 2),
                 avg_win=round(statistics.fmean(t["pnl"] for t in w), 2) if w else None,
                 avg_loss=round(statistics.fmean(t["pnl"] for t in l), 2) if l else None,
                 avg_price=round(statistics.fmean(t["price"] for t in tr), 3),
@@ -273,7 +294,7 @@ def demo_candles(n=14 * 1440, seed=5):
 # ---------------------------------------------------------------- 实盘记录：模型 vs 市场（真正的检验）
 def snapshot_stats(snaps):
     """snaps: [{round,k,prob,up,down,result}]（已结算的）。比较模型概率和市场价格谁更准。"""
-    done = [x for x in snaps if x.get("result") is not None and x.get("up") is not None]
+    done = [x for x in snaps if x.get("src") == "官方" and x.get("up") is not None]
     if not done:
         return dict(n=0)
     bm = statistics.fmean((x["prob"] - (x["result"] == "涨")) ** 2 for x in done)
@@ -314,4 +335,6 @@ def demo_run(candles, cfg, seed=9, mins=15):
             if x["round"] == rs:
                 x["result"] = "涨" if p_end >= p_start else "跌"
         settle(b, rs, p_start, p_end, rs + ROUND)
+    for x in [*snaps, *b["trades"]]:
+        x["src"] = "官方"
     return b, snaps

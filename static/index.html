@@ -1243,10 +1243,10 @@ function renderP15() {
   document.querySelectorAll(".pqM").forEach(e => e.textContent = hr ? "1 小时" : "15 分钟");
   $("pqWin").textContent = `${PQ.cfg.min_left}～${PQ.cfg.max_left}`;
   const of = PQ.official, ck = PQ.checks || {};
-  $("pqSettle").innerHTML = !hr ? "官方结算用 Chainlink 的价格，和 Bitget 极少数时候会差一点。"
-    : `1 小时场次的输赢以官方公布的为准，结束 10 分钟后还读不到才用 Bitget 价格代替。` +
-      `<br><b style="color:var(--ink);font-weight:500">官方核对：</b>${ck.n ? `${ck.n} 场里，Bitget 和官方结果不一致的有 <b>${ck.diff}</b> 场` : "还没有可以核对的场次"}${ck.fallback ? `，另有 ${ck.fallback} 场没读到官方结果` : ""}。` +
-      (of ? `<br><b style="color:var(--ink);font-weight:500">官方规则原文：</b>${esc(of.title || "")}<br>${esc(of.rule || "（没读到）")}<br>价格来源：${esc(of.source || "（没写）")}` : "");
+  $("pqSettle").innerHTML = `输赢只认官方公布的结果，没公布就一直等，不用 Bitget 价格代替。` +
+    `<br><b style="color:var(--ink);font-weight:500">官方核对：</b>${ck.n ? `${ck.n} 场里，Bitget 和官方判得不一样的有 <b>${ck.diff}</b> 场` : "还没有可以对比的场次"}` +
+    `${ck.big ? `；"便宜 20 个点以上"的交易 ${ck.big} 笔，其中 ${ck.big_diff} 笔两边判得不一样，按官方算盈亏 ${fmt(ck.big_pnl, 2, true)} U` : ""}。` +
+    (of ? `<br><b style="color:var(--ink);font-weight:500">官方规则原文：</b>${esc(of.title || "")}<br>${esc(of.rule || "（没读到）")}<br>价格来源：${esc(of.source || "（没写）")}` : "");
   // 当前这一场
   if (N) {
     const m = N.market, left = Math.max(0, (N.round + RM - PQ.server_now) / 60000);
@@ -1273,9 +1273,12 @@ function renderP15() {
   else {
     const better = lv.brier_model < lv.brier_market;
     vd = `已记录 ${lv.rounds} 场：模型准确度 <b>${fmt(lv.brier_model, 4)}</b>，市场价格准确度 <b>${fmt(lv.brier_market, 4)}</b>（越低越准）→ ` +
-      (lv.rounds < 200 ? "样本还太少，先不下结论" : better ? `<b class="pos">模型比市场准</b>，有可能赚钱，继续观察` : `<b class="neg">市场比模型准</b>，长期按模型买会亏手续费，不建议用`) +
+      (lv.rounds < 200 ? "样本还太少，先不下结论" : Math.abs(lv.brier_model - lv.brier_market) < 0.005 ? "<b>基本打平</b>，说明模型没有优势，长期会亏在手续费和差价上" : better ? `<b class="pos">模型比市场准</b>，有可能赚钱，继续观察` : `<b class="neg">市场比模型准</b>，长期按模型买会亏手续费，不建议用`) +
       `。买涨价 + 买跌价平均比 1 多 ${fmt(lv.avg_spread * 100, 1)} 个点，这是每次买入先吃掉的差价。`;
   }
+  if (ck.old) vd += `<br><span class="warn">还有 ${ck.old} 笔旧记录没用官方结果核对完，下面的盈亏和胜率先别看。</span>`;
+  if (ck.waiting) vd += `<br><span class="muted">${ck.waiting} 笔已结束，在等官方公布结果。</span>`;
+  if (PQ.errors && PQ.errors.official) vd += `<br><span class="neg">读不到官方结果：${esc(PQ.errors.official)}</span>`;
   $("pqVerdict").innerHTML = vd;
   $("pqTiles").innerHTML = [
     ["模拟盈亏", isNum(st.pnl) ? fmt(st.pnl, 2, true) + " U" : "—", st.n ? `现金 ${fmt(st.cash, 0)} U · ${fmt(st.days, 1)} 天` : "还没有交易", cls(st.pnl)],
@@ -1289,7 +1292,7 @@ function renderP15() {
     tipFn: i => `${dtm(cv[i][0])}<br>累计 ${fmt(cv[i][1] - PQ.start_cash, 2, true)} U`, empty: "还没有结算的交易" });
   $("pqTr").innerHTML = (PQ.trades || []).map(t => `<tr><td>${dtm(t.round)}</td><td class="l"><b class="${t.side === "up" ? "pos" : "neg"}">${t.side === "up" ? "涨" : "跌"}</b></td>
       <td>${fmt(t.price, 2)}</td><td>${fmt(t.p_model * 100, 0)}%</td><td>${fmt(t.edge * 100, 1)} 点</td><td>${fmt(t.left, 1)}</td>
-      <td>${fmt(t.p_start, 1)}</td><td>${isNum(t.p_end) ? fmt(t.p_end, 1) : "—"}</td><td class="l">${t.result}${t.src === "Bitget" ? '<span class="muted">（按 Bitget）</span>' : ""}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
+      <td>${fmt(t.p_start, 1)}</td><td>${isNum(t.p_end) ? fmt(t.p_end, 1) : "—"}</td><td class="l">${t.result}${t.src !== "官方" ? '<span class="muted">（待核对）</span>' : t.bg && t.bg !== t.result ? '<span class="warn">（Bitget 判反）</span>' : ""}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
       <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="10" class="empty">还没有交易</td></tr>`;
 }
 

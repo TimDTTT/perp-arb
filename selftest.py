@@ -831,7 +831,7 @@ def test_predict15():
     assert b2["cash"] == 1950 and b2["trades"][0]["pnl"] == -50
     c = p.calibrate(p.demo_candles(20 * 1440, 1))
     assert c["rounds"] > 1500 and all(abs(x["pred"] - x["actual"]) < 7 for x in c["calibration"]), c["calibration"]
-    sn = p.snapshot_stats([dict(round=1, k=5, prob=0.9, up=0.6, down=0.42, result="涨")])
+    sn = p.snapshot_stats([dict(round=1, k=5, prob=0.9, up=0.6, down=0.42, result="涨", src="官方")])
     assert sn["brier_model"] < sn["brier_market"]
     print("ok  BTC 15 分钟预测：概率、入场条件、结算、校准")
 
@@ -854,56 +854,72 @@ def test_predict60():
         return ev if "gamma" in url else dict(asks=[dict(price="0.6", size="9"), dict(price="0.55", size="7")])
     p.collector.http_json = fake
     try:
-        e = p.event_1h(r0)
+        e = p.event(r0, 60)
         assert e["result"] == "跌" and e["end"] == r0 + H and "btc-updown-1h-1797991200" in seen[0]
-        assert p.market_1h(r0, e)["up"] == (0.55, 7.0)
+        assert p.market(r0, e, 60)["up"] == (0.55, 7.0)
         try:
-            p.market_1h(r0 - H, e); assert False
+            p.market(r0 - H, e, 60); assert False
         except RuntimeError:
             pass
         ev[0]["markets"][0].update(outcomePrices='["0.5","0.5"]')
-        assert p.event_1h(r0)["result"] is None, "没公布就不能当结果"
+        assert p.event(r0, 60)["result"] is None, "没公布就不能当结果"
     finally:
         p.collector.http_json = old
-    # 官方优先；10 分钟内等，之后才用 Bitget
-    assert p.decide_1h(rs, rs + H - 1, "涨", "涨") is None
-    assert p.decide_1h(rs, rs + H + p.M, None, "涨") is None
-    assert p.decide_1h(rs, rs + H + p.M, "跌", "涨") == ("跌", "官方")
-    assert p.decide_1h(rs, rs + H + 10 * p.M, None, "涨") == ("涨", "Bitget")
-    # 走一遍真实循环：第 20 分钟买入 → 结束后按官方结算（和 Bitget 相反）→ 存盘；15 分钟的状态不动
-    with tempfile.TemporaryDirectory() as d:
-        s = types.SimpleNamespace(cfg={}, data_dir=d, args=types.SimpleNamespace(demo=False), p15="不许动")
-        s.p60 = dict(book=p.new_book(), snaps=[], checks=[], now=None, official=None, errors={})
-        s._p60_save = lambda: appmod.App._p60_save(s)
-        cfg = appmod.App._p60_cfg(s)
-        assert (cfg["min_left"], cfg["max_left"]) == (8.0, 48.0)
-        clock, official = [0], [None]
-        names = ("fetch_1m_recent", "event_1h", "market_1h")
-        keep, keep_time = [getattr(p, n) for n in names], appmod.time
-        p.fetch_1m_recent = lambda: [(t, 100 + (t // p.M % 2) * .01, 100.05 + (t // p.M % 2) * .01)
-                                     for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
-        p.event_1h = lambda r: dict(title="t", source="s", rule="r", result=official[0], end=r + H)
-        p.market_1h = lambda r, e: dict(up=(0.40, 1e6), down=(0.62, 1e6), slug="x")
-        appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
-        async def step(minute):
-            clock[0] = rs + minute * p.M
-            await appmod.App._p60_step(s, asyncio.get_running_loop(), cfg)
-        async def go():
-            await step(5); assert not s.p60["book"]["open"], "剩 55 分钟，太早"
-            await step(20); assert s.p60["book"]["open"]["side"] == "up" and len(s.p60["snaps"]) == 1, s.p60
-            await step(61); assert s.p60["book"]["open"], "官方没公布，继续等"
-            official[0] = "跌"
-            await step(63)
-        try:
-            asyncio.run(go())
-        finally:
-            appmod.time = keep_time
-            for n, f in zip(names, keep):
-                setattr(p, n, f)
-        t = s.p60["book"]["trades"][0]
-        assert t["src"] == "官方" and not t["win"] and t["pnl"] == -50 and s.p60["snaps"][0]["result"] == "跌" and s.p15 == "不许动"
-        assert s.p60["checks"][-1] == [rs, "跌", "涨"] and json.load(open(d + "/predict60.json"))["book"]["trades"]
-    print("ok  BTC 1 小时涨跌：官方结果、结束时间核对、入场窗口、单独记账")
+    # 两种场次都走一遍真实循环：买入 → 结束后一直等官方 → 官方和 Bitget 相反时按官方记账；等的时候不耽误下一场
+    keep, keep_time = {n: getattr(p, n) for n in ("fetch_1m_recent", "event", "market")}, appmod.time
+    for mins in (15, 60):
+        L = mins * p.M
+        with tempfile.TemporaryDirectory() as d:
+            s = types.SimpleNamespace(cfg={}, data_dir=d)
+            for n in ("_predict_save", "_predict_load", "_predict_official", "_predict_step"):
+                setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
+            cfg = getattr(appmod.App, f"_p{mins}_cfg")(s)
+            assert (cfg["min_left"], cfg["max_left"]) == ((8.0, 48.0) if mins == 60 else (2.0, 12.0))
+            # 改版前的旧账本：一笔按 Bitget 记成赢，官方其实是输
+            r_old = rs - 50 * L
+            old = dict(round=r_old, t=r_old, side="up", price=0.5, shares=98.5, stake=50, fee=.75, p_model=.8, edge=.3, p_start=100, p_entry=100,
+                       left=5, result="涨", win=True, pnl=48.5, settled=r_old + L, p_end=101)
+            json.dump(dict(book=dict(cash=2048.5, start_cash=2000.0, trades=[old], open=None, curve=[[1, 2048.5]], start_t=1, last_round=r_old),
+                           snaps=[dict(round=r_old, k=5, prob=.8, up=.5, down=.52, result="涨")], rounds=[]), open(f"{d}/predict{mins}.json", "w"))
+            P = dict(snaps=[], now=None, errors={})
+            s._predict_load(P, mins)
+            assert json.load(open(f"{d}/predict{mins}.before-official.json"))["book"]["cash"] == 2048.5
+            assert p.snapshot_stats(P["snaps"])["n"] == 0 and p.check_stats(P["book"], P["snaps"])["old"] == 1
+            clock, official = [0], {}
+            p.fetch_1m_recent = lambda: [(t, 100 + (t // p.M % 2) * .01, 100.05 + (t // p.M % 2) * .01)
+                                         for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
+            p.event = lambda r, m: dict(title="t", source="s", rule="r", result=official.get(r), end=r + L)
+            p.market = lambda r, e, m: dict(up=(0.40, 1e6), down=(0.62, 1e6), slug="x")
+            appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
+            async def step(minute):
+                clock[0] = rs + int(minute * p.M)
+                await s._predict_step(asyncio.get_running_loop(), P, cfg, mins)
+            async def go():
+                b = P["book"]
+                await step(1); assert not b["open"], "太早不买"
+                official[r_old] = "跌"
+                await step(mins / 3)
+                assert b["open"]["side"] == "up" and len(P["snaps"]) == 2
+                await step(mins / 3 + 11)                        # 旧记录 10 分钟后再问一次
+                assert b["trades"][0]["pnl"] == -50 and b["trades"][0]["bg"] == "涨" and b["cash"] == 1900 and b["curve"][0][1] == 1950, b
+                await step(mins + 1); assert not b["open"] and len(b["waiting"]) == 1 and b["waiting"][0]["bg"] == "涨"
+                assert p.book_stats(b)["pnl"] == -50, "等结果的钱不算亏"
+                await step(mins + mins / 3); assert b["open"]["round"] == rs + L and len(b["waiting"]) == 1, "没公布就一直等，不影响下一场"
+                official[rs] = "跌"
+                await step(mins + mins / 3 + (11 if mins == 60 else 2))
+                assert not b["waiting"] and len(b["trades"]) == 2 and b["trades"][1]["src"] == "官方" and not b["trades"][1]["win"]
+                assert p.book_stats(b)["pnl"] == -100 and b["curve"][-1][1] == 1900 and b["cash"] == 1850
+                c = p.check_stats(b, P["snaps"])
+                assert c["n"] == 2 and c["diff"] == 2 and c["old"] == 0 and c["big"] == 2 and c["big_pnl"] == -100, c
+            try:
+                asyncio.run(go())
+            finally:
+                appmod.time = keep_time
+                for n, f in keep.items():
+                    setattr(p, n, f)
+            sv = json.load(open(f"{d}/predict{mins}.json"))
+            assert sv["official_only"] and len(sv["book"]["trades"]) == 2
+    print("ok  BTC 15 分钟 / 1 小时：只认官方结果、旧记录改正、备份、等待不耽误下一场")
 
 
 def test_dual1h():
