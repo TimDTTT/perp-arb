@@ -921,6 +921,10 @@ def test_predict60():
                 await step(mins + mins / 3 + (11 if mins == 60 else 2))
                 assert not b["waiting"] and len(b["trades"]) == 2 and b["trades"][1]["src"] == "官方" and not b["trades"][1]["win"]
                 assert p.book_stats(b)["pnl"] == -100 and b["curve"][-1][1] == 1900 and b["cash"] == 1850
+                r = P["rev"]                                      # 反向账本：第一场主账本买涨@0.40 输了，反向买跌@0.62 赢
+                assert len(r["trades"]) == 1 and r["trades"][0]["side"] == "down" and r["trades"][0]["win"] and r["trades"][0]["src"] == "官方"
+                assert abs(r["trades"][0]["pnl"] - (49.25 / 0.62 - 50)) < 1e-3 and r["open"]["side"] == "up" and r["open"]["price"] == 0.40
+                assert abs(r["cash"] - (2000 + 49.25 / 0.62 - 50 - 50)) < 1e-3 and len(b["trades"]) == 2, "两个账本互不影响"
                 c = p.check_stats(b, P["snaps"])
                 assert c["n"] == 2 and c["diff"] == 2 and c["old"] == 0 and c["big"] == 2 and c["big_pnl"] == -100, c
             try:
@@ -930,7 +934,7 @@ def test_predict60():
                 for n, f in keep.items():
                     setattr(p, n, f)
             sv = json.load(open(f"{d}/predict{mins}.json"))
-            assert sv["official_only"] and len(sv["book"]["trades"]) == 2
+            assert sv["official_only"] and len(sv["book"]["trades"]) == 2 and len(sv["rev"]["trades"]) == 1
     print("ok  BTC 15 分钟 / 1 小时：只认官方结果、旧记录改正、备份、等待不耽误下一场")
 
 

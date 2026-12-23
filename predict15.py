@@ -196,6 +196,23 @@ def maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, ROUND=ROUND):
     return True
 
 
+def enter_reverse(rb, o, mkt, cfg):
+    """反向账本：主账本买入的同一时刻，按当时的卖一价买相反的一边。其他都一样，单独记账。"""
+    side = "down" if o["side"] == "up" else "up"
+    price, size = mkt[side]
+    stake = min(cfg["stake"], rb["cash"])
+    fee = stake * cfg["fee_pct"] / 100
+    if rb["open"] or stake <= 0 or not 0.02 <= price <= 0.98 or (stake - fee) / price > size:
+        return False
+    rb["cash"] -= stake
+    rb["open"] = dict(o, side=side, price=price, shares=round((stake - fee) / price, 4), stake=stake, fee=round(fee, 4),
+                      p_model=round(1 - o["p_model"], 4), edge=round(1 - o["p_model"] - price, 4))
+    rb["last_round"] = o["round"]
+    if rb["start_t"] is None:
+        rb["start_t"] = o["t"]
+    return True
+
+
 def close_round(b, now, length, by_t):
     """时间到了：把持仓移到"等官方结果"，顺便记下 Bitget 的结束价和它判的结果（只用来对比）。返回是否有变化。"""
     changed = False

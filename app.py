@@ -425,7 +425,7 @@ class App:
     def _predict_save(self, P, mins):
         path = os.path.join(self.data_dir, f"predict{mins}.json")
         with open(path + ".tmp", "w") as f:
-            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], official_only=True,
+            json.dump(dict(book=P["book"], snaps=P["snaps"][-20000:], official_only=True, rev=P.get("rev"),
                            used=P.get("used", [])[-500:], ptb=P.get("ptb", [])[-2000:]), f)
         os.replace(path + ".tmp", path)
 
@@ -444,6 +444,8 @@ class App:
                     shutil.copyfile(path, bak)
             P["book"], P["snaps"] = book, saved.get("snaps", [])
             P["used"], P["ptb"] = saved.get("used", []), saved.get("ptb", [])
+            if saved.get("rev"):
+                P["rev"] = dict(predict15.new_book(), **saved["rev"])
         except (ValueError, KeyError, TypeError):
             log.exception("%s 分钟账本读不出来，原文件改名保留，从头记账", mins)
             os.replace(path, f"{path}.bad-{int(time.time())}")
@@ -483,7 +485,8 @@ class App:
     async def _predict_official(self, run, P, mins, now):
         """问官方：已经结束、还没核对的场次谁赢了。刚结束的每轮都问，久的 10 分钟问一次，一轮最多 8 场。"""
         p, tried, changed, L = predict15, P.setdefault("tried", {}), False, mins * predict15.M
-        due = [r for r in p.unverified(P["book"], P["snaps"]) if now >= r + L
+        rb = P.setdefault("rev", p.new_book())
+        due = [r for r in p.unverified(P["book"], P["snaps"]) | p.unverified(rb, []) if now >= r + L
                and (r not in tried or now - tried[r] >= (0 if now < r + L + 15 * p.M else 10 * p.M))]
         for r in sorted(due, key=lambda r: (tried.get(r, 0), -r))[:8]:
             tried[r] = now
@@ -495,6 +498,7 @@ class App:
                 break
             if ev and ev["result"]:
                 p.apply_official(P["book"], P["snaps"], r, ev["result"], now)
+                p.apply_official(rb, [], r, ev["result"], now)
                 u = next((u for u in P.get("used", []) if u[0] == r), None)
                 if u and ev.get("ptb"):                          # 官方事后公布的开场价，用来核对我们用的开场价
                     P.setdefault("ptb", []).append([r, u[1], ev["ptb"], u[2]])
@@ -511,7 +515,8 @@ class App:
             P["errors"]["price"] = f"{type(ex).__name__}: {ex}"
             return
         now, by_t = int(time.time() * 1000), {c[0]: c for c in cs}
-        changed = p.close_round(b, now, L, by_t)
+        rb = P.setdefault("rev", p.new_book(cfg["start_cash"]))  # 反向账本：同样的时刻买相反的一边
+        changed = p.close_round(b, now, L, by_t) | p.close_round(rb, now, L, by_t)
         for x in P["snaps"][-10:]:                               # 没交易的场次也记下 Bitget 判的结果，用来对比
             f, e = by_t.get(x["round"]), by_t.get(x["round"] + L - p.M)
             if not x.get("bg") and f and e and now >= x["round"] + L + 30_000:
@@ -554,6 +559,7 @@ class App:
                 changed = True
             if p.maybe_enter(b, now, rs, p_start, p_now, prob, mkt, cfg, L):
                 b["open"].update(px=px, bg_start=first[1])
+                p.enter_reverse(rb, b["open"], mkt, cfg)
                 changed = True
             P["now"] = dict(round=rs, p_start=p_start, p_now=p_now, sigma=sig, left=round(left, 2), prob=round(prob, 4), market=mkt, t=now, px=px)
         if changed:
@@ -660,6 +666,7 @@ class App:
         return self._predict_json(self.p15, self._p15_cfg(), 15)
 
     def _predict_json(self, P, cfg, mins):
+        rb = P.get("rev") or predict15.new_book(cfg["start_cash"])
         cs = [x for x in P["snaps"] if x.get("px") == "chainlink"]
         ct = [t for t in P["book"]["trades"] if t.get("px") == "chainlink" and t.get("src") == "官方"]
         diff = {k: [abs(a - o) for _, a, o, px in P.get("ptb", []) if px == k] for k in ("chainlink", "bitget")}
@@ -671,6 +678,8 @@ class App:
                                       trades=b["trades"][-40:][::-1], curve=b["curve"][-3000:],
                                       start_cash=b["start_cash"], live=predict15.snapshot_stats(P["snaps"]),
                                       calib=P["calib"], calib_t=P["calib_t"], errors=P["errors"], cfg=cfg, mins=mins, official=P.get("official"), chainlink=cl,
+                                      rev=dict(stats=predict15.book_stats(rb), curve=rb["curve"][-3000:], start_cash=rb["start_cash"],
+                                               waiting=len(rb.get("waiting", [])) + bool(rb["open"]), trades=rb["trades"][-15:][::-1]),
                                       checks=predict15.check_stats(b, P["snaps"]), waiting=b.get("waiting", []),
                                       server_now=int(time.time() * 1000), mode="demo" if self.args.demo else "live"))
 
