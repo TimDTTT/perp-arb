@@ -14,3 +14,10 @@ venv/
 # 运行配置（网页改参数会写它；第一次运行时从 config.default.json 复制）
 config.json
 config.json.bak
+# IDE 会话产生的附件与工具 schema 缓存
+.trae/attachments/
+# macOS
+.DS_Store
+._*
+# 上游源码包（不纳入仓库）
+/perp-arb-626e963.zip
