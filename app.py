@@ -31,6 +31,7 @@ import chainlink
 import predict15
 import sentiment
 import stocks
+import thresh
 import collector
 import dual1h
 import funding_diff
@@ -63,6 +64,8 @@ class App:
         self.sent = dict(acc={k: sentiment.new_account() for k in sentiment.SOURCES}, ratios={}, price=None,
                          errors={}, replay={}, replay_t=None)                     # BTC 情绪反转模拟盘
         self.chainlink = chainlink.Feed()                                                # 官方判输赢用的价格
+        self.thresh = {m: dict(book=predict15.new_book(thresh.START), snaps=[], errors={}, skips={}, now=None)
+                       for m in thresh.TH}                                               # 涨跌跟随模拟盘：5 分钟 / 15 分钟 / 1 小时
         self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
                      for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
         self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], now=None,
@@ -105,7 +108,7 @@ class App:
             asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
             asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop()),
             asyncio.create_task(self._chainlink_loop()), asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p60_loop()), asyncio.create_task(self._p15_calib_loop()),
-            asyncio.create_task(self._dual_loop())]
+            asyncio.create_task(self._dual_loop()), asyncio.create_task(self._thresh_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))
         log.info("已启动 %d 个品种（%s）", len(self.symbols), "演示" if self.args.demo else "实盘行情")
@@ -645,6 +648,85 @@ class App:
                 d["error"] = last
             await asyncio.sleep(60)
 
+    # ------------------------------------------------------------ 涨跌跟随模拟盘
+    async def _thresh_loop(self):
+        """每 15 秒：这一场比开场价涨跌超过门槛就买同方向（票价读 Polymarket 卖一价），输赢只认官方结果。"""
+        loop, T = asyncio.get_running_loop(), self.thresh
+        if self.args.demo:
+            for m in T:
+                T[m]["book"] = thresh.demo(m)
+            return
+        path = os.path.join(self.data_dir, "thresh.json")
+        if os.path.exists(path):
+            try:
+                with open(path) as f:
+                    saved = json.load(f)
+                for m in T:
+                    T[m]["book"] = dict(predict15.new_book(thresh.START), **saved[str(m)]["book"])
+                    T[m]["skips"] = saved[str(m)].get("skips", {})
+            except (ValueError, KeyError, TypeError):
+                log.exception("涨跌跟随账本读不出来，原文件改名保留，从头记账")
+                os.replace(path, f"{path}.bad-{int(time.time())}")
+        await asyncio.sleep(12)
+        run = lambda f, *a: loop.run_in_executor(None, f, *a)
+        while True:
+            try:
+                if await self._thresh_step(run):
+                    with open(path + ".tmp", "w") as f:
+                        json.dump({m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:])) for m, P in T.items()}, f)
+                    os.replace(path + ".tmp", path)
+            except Exception:
+                log.exception("涨跌跟随模拟盘出错")
+            await asyncio.sleep(15)
+
+    async def _thresh_step(self, run):
+        p = predict15
+        try:
+            cs = await run(p.fetch_1m_recent)
+        except Exception as ex:
+            for P in self.thresh.values():
+                P["errors"]["price"] = f"{type(ex).__name__}: {ex}"
+            return False
+        now, by_t, changed = int(time.time() * 1000), {c[0]: c for c in cs}, False
+        fresh = now - cs[-1][0] <= 2 * p.M
+        for mins, P in self.thresh.items():
+            b, L, th = P["book"], mins * p.M, thresh.TH[mins]
+            P["errors"].pop("price", None) if fresh else P["errors"].__setitem__("price", "Bitget 价格延迟，暂停买入")
+            changed |= p.close_round(b, now, L, by_t)
+            rs = now // L * L
+            first = by_t.get(rs)
+            if first and fresh:
+                p_start, p_now = first[1], cs[-1][2]
+                P["now"] = dict(round=rs, move=round((p_now / p_start - 1) * 100, 4), th=round(th * 100, 3), t=now)
+                side = thresh.signal(b, now, rs, L, p_start, p_now, th)
+                if side:
+                    why = "读不到票价"
+                    try:
+                        ev = await run(p.event, rs, mins)
+                        mkt = await run(p.market, rs, ev, mins) if ev else None
+                        if mkt:
+                            why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt)
+                        P["errors"].pop("market", None)
+                    except Exception as ex:
+                        P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
+                    if why:
+                        changed |= P["skips"].get(str(rs)) != why
+                        P["skips"][str(rs)] = why                # 触发了但没买成，记下原因
+                    else:
+                        P["skips"].pop(str(rs), None)
+                        changed = True
+            changed |= await self._predict_official(run, P, mins, now)
+        return changed
+
+    async def api_thresh(self, req):
+        out = {}
+        for m, P in self.thresh.items():
+            why = {}
+            for v in P["skips"].values():
+                why[v] = why.get(v, 0) + 1
+            out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why)
+        return web.json_response(dict(books=out, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
+
     async def api_dual1h(self, req):
         now, out = int(time.time() * 1000), {}
         for k, d in self.dual.items():
@@ -969,6 +1051,7 @@ def main():
         web.get("/api/predict15", a.api_predict15),
         web.get("/api/predict60", a.api_predict60),
         web.get("/api/dual1h", a.api_dual1h),
+        web.get("/api/thresh", a.api_thresh),
         web.post("/api/breakout/run", a.api_breakout_run),
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),

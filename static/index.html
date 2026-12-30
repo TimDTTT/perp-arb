@@ -184,6 +184,7 @@
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
     <button data-t="p15">BTC 15分/1小时</button>
+    <button data-t="th">涨跌跟随</button>
     <button data-t="dual">双指标 1h</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
@@ -434,6 +435,23 @@
     </div>
   </section>
 
+  <!-- ======================= 涨跌跟随模拟盘 ======================= -->
+  <section id="th">
+    <div class="sub">一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 50 U，按官方结果记账。只模拟，不下单。</div>
+    <div class="verdict" id="thV" style="margin:0 0 14px"></div>
+    <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
+    <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
+      <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span></div><div id="thCurve"></div></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">交易记录<span class="s">三个周期合在一起，最近 60 笔</span></h2><table>
+      <thead><tr><th>场次</th><th class="l">周期</th><th>第几分钟买的</th><th>当时涨跌</th><th class="l">买</th><th>票价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
+      <tbody id="thTr"></tbody></table></div>
+    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <b style="color:var(--ink);font-weight:500">门槛：</b>5 分钟 0.083%，15 分钟 0.140%，1 小时 0.282%，都是这种周期平时的平均涨跌幅（币安 BTC 三个月实测）。开跑前定死，不调。
+      <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
+      <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。Gate 的事件合约没有公开数据接口，读不到；两边玩法和判输赢的方式相同，但票价可能略有不同。价格用 Bitget BTCUSDT。手续费按 1.5% 估算。
+    </div>
+  </section>
+
   <!-- ======================= 回测 ======================= -->
   <section id="backtest">
     <div class="row">
@@ -571,6 +589,7 @@ function go(t) {
   if (t === "senti") refreshSenti(true);
   if (t === "p15") refreshP15(true);
   if (t === "dual") refreshDual(true);
+  if (t === "th") refreshTh(true);
   if (t === "backtest") refreshBacktest(true);
   if (t === "params") loadConfig();
   if (t === "system") refreshSystem();
@@ -1362,6 +1381,36 @@ function renderDual() {
     || `<tr><td colspan="9" class="empty">还没有平仓的交易</td></tr>`;
 }
 
+// ------------------------------------------------------------ 涨跌跟随模拟盘
+let TH = null, thLast = 0;
+async function refreshTh(force) {
+  if (!force && Date.now() - thLast < 15000) return;
+  thLast = Date.now(); TH = await api("/api/thresh"); renderTh();
+}
+function renderTh() {
+  if (!TH) return;
+  const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books;
+  const sd = s => `<b class="${s === "up" ? "pos" : "neg"}">${s === "up" ? "涨" : "跌"}</b>`;
+  $("thCards").innerHTML = P.map(([m, name, color]) => {
+    const d = B[m], win = d.n ? d.wins / d.n : null, sk = Object.entries(d.skips || {}).map(([k, v]) => `${k} ${v} 场`).join("，");
+    const err = Object.values(d.errors || {})[0];
+    return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">涨跌超过 ${d.th}% 就跟</span></h2>
+      <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
+      <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
+        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${sk ? `<br><span class="muted">触发了但没买：${esc(sk)}</span>` : ""}${err ? `<br><span class="neg">${esc(err)}</span>` : ""}</div></div>`;
+  }).join("");
+  const tot = P.reduce((a, [m]) => a + B[m].n, 0), pnl = P.reduce((a, [m]) => a + B[m].pnl, 0);
+  $("thV").innerHTML = !tot ? "刚开始，还没有结算的交易。5 分钟的最快，几个小时就会有数据。"
+    : `三个周期一共 <b>${tot}</b> 笔，合计 <b class="${cls(pnl)}">${fmt(pnl, 2, true)} U</b>。` + P.map(([m, name]) => `${name} ${B[m].n} 笔`).join("，") +
+      `。<br><span class="muted">每个周期满 200 笔再下结论，之前赚了亏了都可能只是运气。</span>`;
+  tsLines($("thCurve"), P.map(([m, name, color]) => ({ name, color, pts: B[m].curve.length ? [[B[m].curve[0][0] - m * 60000, 0], ...B[m].curve] : [] })),
+    { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有结算的交易" });
+  const rows = P.flatMap(([m, name, color]) => B[m].trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
+  $("thTr").innerHTML = rows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td>${fmt(t.k, 1)}</td><td class="${cls(t.move)}">${fmt(t.move, 3, true)}%</td>
+      <td class="l">${sd(t.side)}</td><td>${fmt(t.price, 2)}</td><td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
+      <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="8" class="empty">还没有结算的交易</td></tr>`;
+}
+
 async function refreshBacktest(reloadFrame) {
   const b = await api("/api/backtest");
   const run = b.state === "running";
@@ -1490,13 +1539,14 @@ async function loop() {
     if (tab === "senti") await refreshSenti();
     if (tab === "p15") await refreshP15();
     if (tab === "dual") await refreshDual();
+    if (tab === "th") await refreshTh();
     if (tab === "backtest" && lastBt === "running") await refreshBacktest();
     if (tab === "system") await refreshSystem();
   } catch (e) { /* 下一轮再试 */ }
   setTimeout(loop, 2000);
 }
 loop();
-addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); if (tab === "p15") renderP15(); if (tab === "dual") renderDual(); });
+addEventListener("resize", () => { if (tab === "overview") renderOverview(); if (tab === "spread") refreshSpread(); if (tab === "funding") refreshFunding(); if (tab === "bitget") refreshBitget(true); if (tab === "breakout") renderBreakout(); if (tab === "senti") renderSenti(); if (tab === "p15") renderP15(); if (tab === "dual") renderDual(); if (tab === "th") renderTh(); });
 </script>
 </body>
 </html>

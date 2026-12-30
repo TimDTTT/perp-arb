@@ -86,7 +86,7 @@ def _iso_ms(s):
 def event(rs, mins):
     """这一场的官方信息（公开数据，不需要账号）。没有这一场返回 None。
     end 是官方结束时间；result 只有官方公布了才有（"涨"/"跌"）；rule/source 是官方规则原文和价格来源。"""
-    slug = f"btc-updown-{'1h' if mins == 60 else '15m'}-{rs // 1000}"
+    slug = f"btc-updown-{ {5: '5m', 15: '15m', 60: '1h'}[mins] }-{rs // 1000}"
     ev = collector.http_json(f"https://gamma-api.polymarket.com/events?slug={slug}", 10)
     if not ev:
         return None

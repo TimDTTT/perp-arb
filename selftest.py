@@ -960,6 +960,62 @@ def test_chainlink():
     print("ok  Chainlink 价格：两种消息格式、60 秒平均开场价、延迟和缺数据时不用")
 
 
+def test_thresh():
+    import asyncio
+    import types
+    import app as appmod
+    import predict15 as p
+    import thresh as th
+    L, rs = 5 * p.M, 6_000_000 * 5 * p.M
+    b = p.new_book(th.START)
+    assert th.signal(b, rs + p.M, rs, L, 100, 100.08, th.TH[5]) is None, "没到门槛"
+    assert th.signal(b, rs + p.M, rs, L, 100, 100.09, th.TH[5]) == "up" and th.signal(b, rs + p.M, rs, L, 100, 99.9, th.TH[5]) == "down"
+    assert th.signal(b, rs + L - 20_000, rs, L, 100, 101, th.TH[5]) is None, "快结束了不买"
+    mk = dict(up=(0.88, 1e6), down=(0.14, 1e6), slug="x")
+    assert th.enter(b, rs + p.M, rs, L, "up", 100, 100.09, dict(mk, up=(0.99, 1e6))) == "票价超过 0.98" and not b["open"]
+    assert th.enter(b, rs + p.M, rs, L, "up", 100, 100.09, dict(mk, up=(0.88, 10))) == "卖一档的量不够"
+    assert th.enter(b, rs + p.M, rs, L, "up", 100, 100.09, mk) is None and b["open"]["move"] == 0.09 and b["cash"] == 1950
+    assert th.signal(b, rs + 2 * p.M, rs, L, 100, 101, th.TH[5]) is None, "每场一笔"
+    # 整个循环：触发 → 买入 → 等官方 → 记账；三个周期互不影响
+    s = types.SimpleNamespace(thresh={m: dict(book=p.new_book(th.START), snaps=[], errors={}, skips={}, now=None) for m in th.TH})
+    for n in ("_predict_official", "_thresh_step"):
+        setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
+    clock, official, px = [0], {}, [100.0]
+    keep, keep_time = {n: getattr(p, n) for n in ("fetch_1m_recent", "event", "market")}, appmod.time
+    p.fetch_1m_recent = lambda: [(t, 100.0, 100.0 if t < clock[0] // p.M * p.M else px[0]) for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
+    p.event = lambda r, m: dict(title="t", source="s", rule="r", result=official.get((r, m)), end=r + m * p.M, ptb=None)
+    p.market = lambda r, e, m: dict(up=(0.9, 1e6), down=(0.12, 1e6), slug="x")
+    appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
+    rs = 500_000 * p.HOUR
+    async def step(minute):
+        clock[0] = rs + int(minute * p.M)
+        async def run(f, *a):
+            return f(*a)
+        return await s._thresh_step(run)
+    async def go():
+        B = {m: s.thresh[m]["book"] for m in th.TH}
+        await step(1); assert not any(b["open"] for b in B.values())
+        px[0] = 100.1                                      # +0.10%：只够 5 分钟的门槛
+        assert await step(2) and B[5]["open"]["side"] == "up" and not B[15]["open"] and not B[60]["open"]
+        px[0] = 100.2                                      # +0.20%：15 分钟也触发，1 小时还不够
+        await step(3); assert B[15]["open"]["price"] == 0.9 and not B[60]["open"] and B[5]["open"]["move"] == 0.1
+        px[0] = 100.0
+        await step(6); assert not B[5]["open"] and len(B[5]["waiting"]) == 1, "结束后等官方"
+        official[(rs, 5)] = "跌"
+        await step(7)
+        t = B[5]["trades"][0]
+        assert t["src"] == "官方" and not t["win"] and t["pnl"] == -50 and th.summary(B[5])["n"] == 1 and th.summary(B[15])["waiting"] == 1
+    try:
+        asyncio.run(go())
+    finally:
+        appmod.time = keep_time
+        for n, f in keep.items():
+            setattr(p, n, f)
+    d = th.summary(th.demo(5))
+    assert d["n"] > 200 and 0.8 < d["wins"] / d["n"] < 0.97 and abs(d["wins"] / d["n"] - d["avg_price"]) < 0.06, d
+    print("ok  涨跌跟随：门槛、买不了的原因、每场一笔、三个周期各记各的、官方结算")
+
+
 def test_dual1h():
     import copy
     import json
@@ -1016,6 +1072,7 @@ if __name__ == "__main__":
     test_sentiment()
     test_predict15()
     test_dual1h()
+    test_thresh()
     test_chainlink()
     test_predict60()
     print("全部通过")
