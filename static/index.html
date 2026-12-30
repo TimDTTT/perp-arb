@@ -177,10 +177,9 @@
 <header>
   <h1><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="#38bdf8" stroke-opacity=".7"/><path d="M5 16 L10 11 L14 14 L21 7" fill="none" stroke="#0fa5c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19 L10 17 L14 19 L21 15" fill="none" stroke="#f0457a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>套利工作台<small>OKX × Bitget</small></h1>
   <nav id="nav">
-    <button data-t="overview" class="on">总览</button>
+    <button data-t="th" class="on">涨跌跟随</button>
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
-    <button data-t="th">涨跌跟随</button>
     <button data-t="dual">双指标 1h</button>
     <button data-t="backtest">回测</button>
     <button data-t="params">参数</button>
@@ -191,39 +190,6 @@
 <div class="banner" id="demoBanner" style="display:none">演示模式：行情是程序随机生成的，只用来预览界面，所有数字没有参考意义。</div>
 
 <main>
-  <!-- ======================= 总览 ======================= -->
-  <section id="overview" class="on">
-    <div class="sub" id="ovSub"></div>
-    <div class="tiles" id="ovTiles"></div>
-    <div class="card panel">
-      <h2>累计净收益<span class="s">USD，所有品种模拟交易平仓后合计</span></h2>
-      <div id="equity"></div>
-    </div>
-    <div class="card tablebox">
-      <table>
-        <thead><tr>
-          <th>品种</th><th class="l">状态</th>
-          <th>净收益<span class="s">24h · bps·额</span></th>
-          <th>价差<span class="s">24h</span></th>
-          <th>手续费<span class="s">24h</span></th>
-          <th>资金费<span class="s">24h，估算</span></th>
-          <th>24h 循环</th>
-          <th>真实年化<span class="s">24h</span></th>
-          <th>浮动盈亏<span class="s">当前持仓</span></th>
-          <th>入场阈值<span class="s">预期净利 bps · 来源</span></th>
-        </tr></thead>
-        <tbody id="ovBody"></tbody>
-      </table>
-    </div>
-    <div class="card tablebox">
-      <table>
-        <thead><tr><th>最近平仓</th><th class="l">方向</th><th>开仓</th><th>持仓</th><th>毛利 bps</th>
-          <th>价差</th><th>手续费</th><th>资金费</th><th>净收益</th><th class="l">原因</th></tr></thead>
-        <tbody id="trBody"></tbody>
-      </table>
-    </div>
-  </section>
-
   <!-- ======================= 放量突破回测 ======================= -->
   <section id="breakout">
     <div class="sub">把 Dan Zanger 的放量突破规则原样放到美股上回测：只选在 Bitget 上有代币的美股和 ETF，信号和收益都用真实的美股日线（最近 10 年）。只回测，不开仓。</div>
@@ -320,7 +286,7 @@
   </section>
 
   <!-- ======================= 涨跌跟随模拟盘 ======================= -->
-  <section id="th">
+  <section id="th" class="on">
     <div class="sub">一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 50 U，按官方结果记账。只模拟，不下单。</div>
     <div class="verdict" id="thV" style="margin:0 0 14px"></div>
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
@@ -460,7 +426,7 @@ async function api(path, opts) {
 }
 
 // ------------------------------------------------------------ 导航
-let tab = "overview", selSym = null, S = null;
+let tab = "th", selSym = null, S = null;
 document.querySelectorAll("#nav button").forEach(b => b.onclick = () => go(b.dataset.t));
 function go(t) {
   tab = t;
@@ -1404,8 +1370,7 @@ async function tick() {
     S = s;
     $("demoBanner").style.display = s.mode === "demo" ? "block" : "none";
     const m = s.summary;
-    $("hdr").innerHTML = `<span><span class="dot live"></span>实时 ${tm(s.now)}</span>` +
-      `<span>24h <b class="${cls(m.d_net)}">${fmt(m.d_net, 2, true)}</b> USD</span><span>持仓 ${m.open_positions}</span>`;
+    $("hdr").innerHTML = `<span><span class="dot live"></span>实时 ${tm(s.now)}</span>`;
     if (tab === "overview") renderOverview();
   } catch (e) {
     $("hdr").innerHTML = `<span class="neg"><span class="dot" style="background:var(--neg)"></span>与服务器断开</span>`;
