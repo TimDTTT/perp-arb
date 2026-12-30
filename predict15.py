@@ -110,12 +110,12 @@ def event(rs, mins):
                 source=mk.get("resolutionSource") or ev[0].get("resolutionSource") or "")
 
 
-def market(rs, ev, mins):
+def market(rs, ev, mins, need=None):
     """这一场的买入价：{"up": (价格, 可买数量), "down": (...), "slug": ...}；有一边没卖单返回 None。"""
     if mins == 60 and ev["end"] != rs + HOUR:
         raise RuntimeError(f"官方结束时间对不上（{ev['title']}，{ev['end']}），不交易")
     out = {"slug": ev["slug"]}
-    for side in ("up", "down"):
+    for side in ((need,) if need else ("up", "down")):      # need：只要这一边的卖价（另一边没人卖也不影响）
         book = collector.http_json(f"https://clob.polymarket.com/book?token_id={ev['tokens'][side]}", 10)
         asks = [(float(a["price"]), float(a["size"])) for a in book.get("asks", [])]
         if not asks:

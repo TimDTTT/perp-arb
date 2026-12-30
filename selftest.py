@@ -984,7 +984,10 @@ def test_thresh():
     keep, keep_time = {n: getattr(p, n) for n in ("fetch_1m_recent", "event", "market")}, appmod.time
     p.fetch_1m_recent = lambda: [(t, 100.0, 100.0 if t < clock[0] // p.M * p.M else px[0]) for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
     p.event = lambda r, m: dict(title="t", source="s", rule="r", result=official.get((r, m)), end=r + m * p.M, ptb=None)
-    p.market = lambda r, e, m: dict(up=(0.9, 1e6), down=(0.12, 1e6), slug="x")
+    def fake_market(r, e, m, need):
+        assert need in ("up", "down")
+        return {need: (0.9, 1e6), "slug": "x"}
+    p.market = fake_market
     appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
     rs = 500_000 * p.HOUR
     async def step(minute):

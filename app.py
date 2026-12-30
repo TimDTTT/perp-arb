@@ -703,7 +703,9 @@ class App:
                     why = "读不到票价"
                     try:
                         ev = await run(p.event, rs, mins)
-                        mkt = await run(p.market, rs, ev, mins) if ev else None
+                        mkt = await run(p.market, rs, ev, mins, side) if ev else None
+                        if ev and not mkt:
+                            why = "这一边没有人卖"
                         if mkt:
                             why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt)
                         P["errors"].pop("market", None)
