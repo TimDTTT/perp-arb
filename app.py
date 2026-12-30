@@ -104,10 +104,8 @@ class App:
         self.tasks = [asyncio.create_task(t) for t in tasks] + [
             asyncio.create_task(self.engine.run()),
             asyncio.create_task(self.recorder.run()), asyncio.create_task(self._housekeeping()),
-            asyncio.create_task(self._funding_history_loop()),
-            asyncio.create_task(self._bitget_ranking_loop()), asyncio.create_task(self._bitget_study_loop()),
+            # 资金费差、Bitget 资金费、BTC 15分/1小时 这几个页面已下线，对应的后台任务不再启动（data 里的旧记录保留）
             asyncio.create_task(self._breakout_loop()), asyncio.create_task(self._sentiment_loop()),
-            asyncio.create_task(self._chainlink_loop()), asyncio.create_task(self._p15_loop()), asyncio.create_task(self._p60_loop()), asyncio.create_task(self._p15_calib_loop()),
             asyncio.create_task(self._dual_loop()), asyncio.create_task(self._thresh_loop())]
         if not self.args.demo:                        # 演示模式的数字是假的，不发提醒（测试消息除外）
             self.tasks.append(asyncio.create_task(self.alerter.run()))

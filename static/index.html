@@ -178,12 +178,8 @@
   <h1><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="#38bdf8" stroke-opacity=".7"/><path d="M5 16 L10 11 L14 14 L21 7" fill="none" stroke="#0fa5c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19 L10 17 L14 19 L21 15" fill="none" stroke="#f0457a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>套利工作台<small>OKX × Bitget</small></h1>
   <nav id="nav">
     <button data-t="overview" class="on">总览</button>
-    <button data-t="spread">实时价差</button>
-    <button data-t="funding">资金费差</button>
-    <button data-t="bitget">Bitget 资金费</button>
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
-    <button data-t="p15">BTC 15分/1小时</button>
     <button data-t="th">涨跌跟随</button>
     <button data-t="dual">双指标 1h</button>
     <button data-t="backtest">回测</button>
@@ -226,86 +222,6 @@
         <tbody id="trBody"></tbody>
       </table>
     </div>
-  </section>
-
-  <!-- ======================= 实时价差 ======================= -->
-  <section id="spread">
-    <div class="term">
-      <div class="card symlist" id="symList"></div>
-      <div>
-        <div class="card qhead" id="spHead"></div>
-        <div class="card chartcard">
-          <div class="toolbar"><span class="ttl">价差偏离均值</span><span id="spSub"></span></div>
-          <div id="spChart"></div>
-          <div class="legendline" style="margin:4px 0 6px">
-            <span><span class="sw" style="background:#e6edf7;height:2px;vertical-align:3px"></span>偏离均值（bps）</span>
-            <span><span class="sw" style="background:rgba(56,189,248,.14)"></span>扣掉开平仓成本和手续费后的区间</span>
-            <span><span class="sw" style="background:#0fa5c4;height:2px;vertical-align:3px"></span>下沿 → 方向 A 开仓线</span>
-            <span><span class="sw" style="background:#f0457a;height:2px;vertical-align:3px"></span>上沿 → 方向 B 开仓线</span>
-            <span><span class="sw" style="background:rgba(56,189,248,.10);border:1px solid rgba(56,189,248,.5)"></span>模拟持仓</span>
-          </div>
-        </div>
-        <div class="card statrow" id="spStats"></div>
-      </div>
-      <div class="rcol">
-        <div class="card panel"><h2>离开仓还差多少<span class="s">按当前盘口</span></h2><div class="gauge" id="spGauge"></div><div class="bars" id="spBars"></div></div>
-        <div class="card panel"><h2>盘口与成本</h2><div class="kv2" id="spKv"></div></div>
-        <div class="card panel note">
-          <b>怎么看：</b>浅色带已经扣掉了开仓、平仓两次买卖价差和往返手续费。
-          <b>下沿</b>（青色）在上方开仓线以上持续 1 秒 → 卖 OKX、买 Bitget（方向 A）；
-          <b>上沿</b>（粉色）在下方开仓线以下持续 1 秒 → 卖 Bitget、买 OKX（方向 B）。中线回到 0 时平仓。
-          带子越宽，交易成本越高；始终够不到开仓线的币，就是做不了的币。
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ======================= 资金费差 ======================= -->
-  <section id="funding">
-    <div class="sub">在资金费率高的交易所做空、低的交易所做多，价格涨跌两边抵消，赚两边资金费的差。这一页只观察、不开仓。</div>
-    <div class="tiles" id="fdTiles"></div>
-    <div class="card panel"><h2>近 3 天每天实收资金费差<span class="s">bps / 天，按各自方向 · 前 15 个品种 · 虚线是持有 7 天的回本线</span></h2><div id="fdChart"></div></div>
-    <div class="card tablebox"><table>
-      <thead><tr>
-        <th>品种</th><th class="l">方向<span class="s">空高的、多低的</span></th>
-        <th>OKX 当前<span class="s">每期 · 周期 → 每天</span></th><th>Bitget 当前<span class="s">每期 · 周期 → 每天</span></th>
-        <th>当前差<span class="s">bps / 天</span></th>
-        <th>近 24h 实收<span class="s">bps / 天</span></th><th>近 3 天实收<span class="s">bps / 天</span></th><th>近 7 天实收<span class="s">bps / 天</span></th>
-        <th>稳定<span class="s">净收钱的天数</span></th>
-        <th>进出成本<span class="s">bps</span></th><th>回本<span class="s">按近 3 天</span></th>
-        <th>预估年化<span class="s">持有 7 天，扣成本</span></th>
-      </tr></thead>
-      <tbody id="fdBody"></tbody>
-    </table></div>
-    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7">
-      <b style="color:var(--ink);font-weight:500">怎么看：</b>两个交易所的结算周期不同（8 小时、4 小时、1 小时），所以先把费率统一换算成"每天多少 bps"再比较。
-      <b style="color:var(--ink);font-weight:500">当前差</b>是按现在的预测费率算的，结算前还会变；
-      <b style="color:var(--ink);font-weight:500">近 N 天实收</b>是假设一直按这个方向持仓，按两边实际结算记录算出来每天能收多少，更可靠。
-      <b style="color:var(--ink);font-weight:500">稳定</b>是过去 7 个 24 小时里有几天是净收钱的。
-      <b style="color:var(--ink);font-weight:500">进出成本</b> = 往返手续费 + 开仓和平仓两次吃两边买卖价差。
-      <b style="color:var(--ink);font-weight:500">预估年化</b>用近 3 天实收，假设持有 7 天、扣掉一次进出成本，按 2 倍杠杆的保证金计算。
-      标"候选"的币需要同时满足：近 3 天和近 7 天都在收钱、7 天里至少 6 天净收钱、预估年化 ≥ 10%。
-      没有计入的风险：开平仓时两边价格差的变化、一边先爆仓、费率突然反转。
-    </div>
-  </section>
-
-  <!-- ======================= Bitget 资金费排名 + 规律 ======================= -->
-  <section id="bitget">
-    <div class="sub">Bitget 全部 USDT 永续合约当前的资金费率排名，以及用 Bitget 真实历史数据统计的"资金费极端之后价格怎么走"。只观察、不开仓。</div>
-    <div class="tiles" id="bgTiles"></div>
-    <div class="bgcols" id="bgStudy"></div>
-    <div class="card panel"><h2>结算前后的平均价格走势<span class="s">相对结算时刻的涨跌，bps · 横轴是离结算的小时数（0 = 结算）</span></h2>
-      <div class="legend2"><span><i style="background:var(--pos)"></i>正费率极端（做多的付钱给做空）</span><span><i style="background:var(--neg)"></i>负费率极端（做空的付钱给做多）</span></div>
-      <div id="bgPath"></div></div>
-    <div class="card panel"><h2>当前资金费排名<span class="s">折算成每天 %，正的前 10 和负的前 10 · 只算 24h 成交额够大的合约</span></h2><div id="bgBars"></div></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">全部合约资金费<span class="s" id="bgCount">点表头可以按高低排序，再点一次反过来</span></h2><table>
-      <thead id="bgHead"><tr><th data-k="symbol">品种</th><th data-k="rate_pct">每期费率</th><th data-k="interval_h">周期</th><th data-k="daily_pct">折算每天</th><th data-k="apr_pct">年化</th><th class="l">谁收钱</th>
-        <th data-k="next_ms">下次结算</th><th data-k="change24h">24h 涨跌</th><th data-k="volume_usd">24h 成交额</th><th data-k="oi_usd">持仓量</th></tr></thead>
-      <tbody id="bgBody"></tbody></table></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">最近的极端结算<span class="s">最近 20 次 · 价格变化相对结算时刻，bps</span></h2><table>
-      <thead><tr><th>品种</th><th>结算时间</th><th>当期费率</th><th>结算前 1h<span class="s">涨跌 bps</span></th><th>结算后 1h</th><th>结算后 4h</th><th>结算后 24h</th></tr></thead>
-      <tbody id="bgEv"></tbody></table></div>
-    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.7" id="bgNote"></div>
   </section>
 
   <!-- ======================= 放量突破回测 ======================= -->
@@ -377,38 +293,6 @@
       <br><b style="color:var(--ink);font-weight:500">两份对照：</b>原回测没说清用哪个交易所的多空比，币安的最常用，所以两份都跑。
       <br><b style="color:var(--ink);font-weight:500">怎么判断：</b>至少跑满 30 天才显示年化，60 天以上才有参考价值。要和声称的 186.63% 比，同时也要比"一直拿着 BTC"。
     </div>
-  </section>
-
-  <!-- ======================= BTC 15 分钟涨跌预测 ======================= -->
-  <section id="p15">
-    <div class="row" style="margin-bottom:12px"><div class="seg" id="pqSeg"><button data-k="15" class="on">15 分钟</button><button data-k="60">1 小时</button></div></div>
-    <div class="sub">同样的场次、同一时刻：<b style="color:var(--series)">正向</b>按原策略买，<b style="color:#9864ff">反向</b>买相反的一边。每笔 50 U，按官方结果结算。只模拟，不下单。</div>
-    <div class="verdict" id="pqCmpV" style="margin:0 0 14px"></div>
-    <div class="bgcols" id="pqCmpCards"></div>
-    <div class="card panel"><h2>累计盈亏<span class="s">同一批场次、同一条时间线，U</span></h2>
-      <div class="legend2"><span><i style="background:var(--series)"></i>正向</span><span><i style="background:#9864ff"></i>反向</span></div><div id="pqCmpCurve"></div></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">逐场对比<span class="s">最近 60 场</span></h2><table>
-      <thead><tr><th>场次</th><th class="l">官方结果</th><th class="l">正向买</th><th>正向盈亏<span class="s">U</span></th><th class="l">反向买</th><th>反向盈亏<span class="s">U</span></th></tr></thead>
-      <tbody id="pqCmpTr"></tbody></table></div>
-    <details id="pqMore" style="margin-top:6px"><summary style="cursor:pointer;color:var(--ink-2);padding:10px 2px;font-size:13px">更多细节：这一场、模型、正向账本全部记录、规则（每 <span class="pqM"></span>一场）</summary>
-    <div class="verdict" id="pqVerdict" style="margin:8px 0 14px"></div>
-    <div class="bgcols">
-      <div class="card panel" id="pqNow"></div>
-      <div class="card panel"><h2>模型准不准<span class="s" id="pqCalS">历史检验：模型说 x% 的时候，实际涨了多少</span></h2><div id="pqCal"></div></div>
-    </div>
-    <div class="tiles" id="pqTiles"></div>
-    <div class="card panel"><h2>正向账本的资金<span class="s">全部记录 · 起始 2,000 U，每笔 50 U，持有到结算</span></h2><div id="pqCurve"></div></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">正向账本交易记录<span class="s">最近 40 笔</span></h2><table>
-      <thead><tr><th>场次</th><th class="l">买</th><th>买入价<span class="s">= 市场认为的概率</span></th><th>模型概率</th><th>便宜了</th><th>还剩<span class="s">分钟</span></th><th>开场价</th><th>结束价</th><th class="l">结果</th><th>盈亏<span class="s">U，含手续费</span></th></tr></thead>
-      <tbody id="pqTr"></tbody></table></div>
-    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
-      <b style="color:var(--ink);font-weight:500">这类市场怎么玩：</b>每 <span class="pqM"></span>一场，结束价 ≥ 开场价算"涨"赢。买"涨"的价格就是市场认为会涨的概率，比如 0.62 U 一份，赢了拿 1 U，输了归零。
-      <br><b style="color:var(--ink);font-weight:500">模型：</b>用最近 240 根 1 分钟 K 线算平时每分钟波动多大，再看现在比开场价领先多少、还剩几分钟，算出最后收在开场价上方的概率。
-      <br><b style="color:var(--ink);font-weight:500">什么时候买：</b>还剩 <span id="pqWin">2～12</span> 分钟、模型概率比买入价高出 5 个百分点以上、卖一档的量够，才买 50 U；每场最多一笔，持有到结算。手续费按 1.5% 估算。
-      <br><b style="color:var(--ink);font-weight:500">真正的关键：</b>胜率高没有意义，买 0.8 的大热门，赢了只赚 0.2、输了亏 0.8。能不能赚钱只看一件事——<b style="color:var(--ink)">模型算的概率比市场价格更准</b>。上面"模型 vs 市场"那一栏就是在实时比这个：分数越低越准。
-      <br><b style="color:var(--ink);font-weight:500">数据：</b>开场价和现价优先用 Chainlink（官方判输赢的同一个来源），读不到时退回 Bitget BTCUSDT；平时波动始终用 Bitget 的 1 分钟 K 线算；市场价格读 Polymarket 公开的盘口（同类市场，Predict.fun 需要账号才能读）。<span id="pqSettle"></span>
-    </div>
-    </details>
   </section>
 
   <!-- ======================= 双指标 1 小时模拟盘 ======================= -->
@@ -797,7 +681,6 @@ function renderOverview() {
       <td class="${cls(r.unrealized)}">${isNum(r.unrealized) ? fmt(r.unrealized, 2, true) : "—"}</td>
       <td>${r.entry_bps === null ? "不做" : fmt(r.entry_bps, 0)}<span class="s">${r.entry_src}</span></td></tr>`;
   }).join("");
-  document.querySelectorAll("#ovBody tr").forEach(tr => tr.onclick = () => { selSym = tr.dataset.sym; go("spread"); });
 }
 
 async function refreshTrades() {
