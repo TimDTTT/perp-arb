@@ -160,6 +160,16 @@ def test(acct, make=None):
         return dict(ok=False, step=step, error="在「" + step + "」这一步失败：" + _scrub(f"{type(ex).__name__}: {ex}", acct))
 
 
+def even_amount(amount, max_price):
+    """离 amount 最近、且 金额 ÷ 最高价 不超过 4 位小数的金额（优先往下取；不到 1 U 就往上取）。"""
+    a, q = int(round(amount * 100)), int(round(max_price * 100))
+    ok = lambda c: c > 0 and c * 10_000 % q == 0
+    down = next((c for c in range(a, 0, -1) if ok(c)), None)
+    if down and down >= 100:
+        return down / 100
+    return next(c for c in range(max(a, 100), a + 200) if ok(c)) / 100
+
+
 def buy(acct, slug, side, amount, max_price, make=None):
     """
     实盘买入：在 slug 这一场买 side（"up"/"down"），花 amount 美元，成交价不超过 max_price。
@@ -177,7 +187,14 @@ def buy(acct, slug, side, amount, max_price, make=None):
                 return dict(ok=False, error="这一场里找不到“" + ("涨" if side == "up" else "跌") + "”这一边")
             asset = o.position_id if getattr(m, "version", None) == "v2" else o.token_id
             step = "下单"
-            r = c.place_market_order(asset_id=asset, side="BUY", amount=f"{amount:.2f}", max_price=f"{max_price:.2f}", order_type="FOK")
+            try:
+                r = c.place_market_order(asset_id=asset, side="BUY", amount=f"{amount:.2f}", max_price=f"{max_price:.2f}", order_type="FOK")
+            except Exception as ex:
+                # 交易所要求"到手份数最多 4 位小数"。价格贴近 1 的时候市场的最小价位会变细，官方工具包算出来的份数会多一位而被退回；
+                # 订单没有进场。把金额调成能整除的数再发一次。
+                if "invalid amounts" not in str(ex):
+                    raise
+                r = c.place_market_order(asset_id=asset, side="BUY", amount=f"{even_amount(amount, max_price):.2f}", max_price=f"{max_price:.2f}", order_type="FOK")
         if not r.ok:
             why = {"fok_not_filled": "这个价格买不到（没有全部成交，已取消）", "not_enough_balance": "账户余额不够",
                    "market_not_ready": "这一场还不能下单"}.get(r.code, r.code)

@@ -1144,6 +1144,18 @@ def test_polylive():
     f = Fake(R(ok=True, status="matched", making_amount="3", taking_amount="3.3", order_id="o1"))
     r = run(f); assert r == dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1", asset="P2"), r
     assert f.sent == [dict(asset_id="P2", side="BUY", amount="3.00", max_price="0.91", order_type="FOK")], f.sent   # 买"跌"用 Down 那一边；全部成交否则取消
+    # 交易所以"份数小数位太多"退回：把金额调成能整除的再发一次
+    class Picky(Fake):
+        def place_market_order(self, **k):
+            self.sent.append(k)
+            if len(self.sent) == 1: raise RuntimeError("invalid amounts, the market buy orders maker amount supports a max accuracy of 2 decimals, taker amount a max of 4 decimals")
+            return self.reply
+    f = Picky(R(ok=True, status="matched", making_amount="2.73", taking_amount="3", order_id="o3"))
+    r = run(f); assert r["ok"] and [k["amount"] for k in f.sent] == ["3.00", "2.73"], (r, f.sent)
+    from decimal import Decimal as D
+    for amt, mp in ((2, 0.98), (5, 0.97), (1, 0.91), (50, 0.89), (3, 0.5), (1, 0.98)):
+        e = pl.even_amount(amt, mp)
+        assert 1 <= e <= amt + 1 and (D(f"{e:.2f}") / D(f"{mp:.2f}") * 10_000) % 1 == 0, (amt, mp, e)
     r = run(Fake(R(ok=False, code="fok_not_filled", message="x"))); assert not r["ok"] and "买不到" in r["error"] and not r.get("unsure")
     r = run(Fake(R(ok=False, code="not_enough_balance", message="x"))); assert "余额不够" in r["error"]
     r = run(Fake(R(ok=True, status="delayed", making_amount="0", taking_amount="0", order_id="o2"))); assert not r["ok"] and r["unsure"] and "o2" in r["error"], "没确认成交不能当成买到了"
