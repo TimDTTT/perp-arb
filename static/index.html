@@ -340,7 +340,7 @@
     <div class="verdict" id="thV" style="margin:0 0 14px"></div>
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
     <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
-      <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span><span><i style="background:#3ad6a0"></i>5 分钟 · 反手版</span></div><div id="thCurve"></div></div>
+      <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span><span><i style="background:#3ad6a0"></i>5 分钟 · 反手版</span><span><i style="background:#ff7ab8"></i>1 小时 · 反手版</span></div><div id="thCurve"></div></div>
     <details class="card tablebox" id="thLiveBox" style="display:none"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">实盘记录 <span class="s" id="thLiveCnt" style="font-weight:400"></span></summary><table>
       <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>花了<span class="s">U</span></th><th>成交价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
       <tbody id="thLiveTr"></tbody></table></details>
@@ -352,7 +352,7 @@
       <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
       <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
       <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
-      <br><b style="color:var(--ink);font-weight:500">反手版：</b>只在 5 分钟上试，只模拟，不影响实盘。买入之后，如果价格回到开场价的另一边（买涨却跌破开场价，或买跌却涨过开场价），就按当时的买一价卖掉，用卖回来的钱按卖一价买反方向；可以反复，最后 30 秒不动。卖和买都扣手续费。卡片上会和"同样这些场不反手"的结果并排比较。
+      <br><b style="color:var(--ink);font-weight:500">反手版：</b>5 分钟和 1 小时各有一个，只模拟，不影响实盘。买入之后，如果价格回到开场价的另一边（买涨却跌破开场价，或买跌却涨过开场价），就按当时的买一价卖掉，用卖回来的钱按卖一价买反方向；可以反复，最后 30 秒不动。卖和买都扣手续费。卡片上会和"同样这些场不反手"的结果并排比较。
       <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要"领取"后才回到余额：账户里填了 Relayer API Key 就自动领，没填要到 Polymarket 网站上点"Claim"。
     </div></details>
   </section>
@@ -1395,7 +1395,8 @@ function renderTh() {
   $("thV").innerHTML = !tot ? "刚开始，还没有结算的交易。5 分钟的最快，几个小时就会有数据。"
     : `三个周期一共 <b>${tot}</b> 笔，合计 <b class="${cls(pnl)}">${fmt(pnl, 2, true)} U</b>。` + P.map(([m, name]) => `${name} ${B[m].n} 笔`).join("，") +
       `。<br><span class="muted">每个周期满 200 笔再下结论，之前赚了亏了都可能只是运气。</span>`;
-  const fc = B[5].flip && B[5].flip.curve.length ? [{ name: "5 分钟 · 反手版", color: "#3ad6a0", pts: [[B[5].flip.curve[0][0] - 300000, 0], ...B[5].flip.curve] }] : [];
+  const fc = [[5, "5 分钟 · 反手版", "#3ad6a0"], [60, "1 小时 · 反手版", "#ff7ab8"]].filter(([m]) => B[m].flip && B[m].flip.curve.length)
+    .map(([m, name, color]) => ({ name, color, pts: [[B[m].flip.curve[0][0] - m * 60000, 0], ...B[m].flip.curve] }));
   tsLines($("thCurve"), P.map(([m, name, color]) => ({ name, color, pts: B[m].curve.length ? [[B[m].curve[0][0] - m * 60000, 0], ...B[m].curve] : [] })).concat(fc),
     { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有结算的交易" });
   const rows = P.flatMap(([m, name, color]) => B[m].trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
