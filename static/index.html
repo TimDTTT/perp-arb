@@ -352,6 +352,7 @@
       <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
       <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
       <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
+      <br><b style="color:var(--ink);font-weight:500">反手版：</b>只在 5 分钟上试，只模拟，不影响实盘。买入之后，如果价格回到开场价的另一边（买涨却跌破开场价，或买跌却涨过开场价），就按当时的买一价卖掉，用卖回来的钱按卖一价买反方向；可以反复，最后 30 秒不动。卖和买都扣手续费。卡片上会和"同样这些场不反手"的结果并排比较。
       <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要"领取"后才回到余额：账户里填了 Relayer API Key 就自动领，没填要到 Polymarket 网站上点"Claim"。
     </div></details>
   </section>
@@ -1378,7 +1379,11 @@ function renderTh() {
     return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? `涨跌超过 ${d.th}% 就跟` : "已关闭，不再买入"}</span></h2>
       <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
       <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
-        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const l = d.live; if (!(LV.on && LV.periods[m]) && !l.n && !l.waiting && !l.skipped) return "";
+        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const f = d.flip; if (!f) return "";
+          const diff = f.pnl - f.base_pnl;
+          return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#3ad6a0">反手版</b>（只模拟）：方向错了就卖掉、买反方向<br>` +
+            (f.n ? `${f.n} 笔，其中 ${f.flipped} 笔反手过（共 ${f.flips} 次）<br>反手：赢 ${f.wins} 笔，<b class="${cls(f.pnl)}">${fmt(f.pnl, 2, true)} U</b><br>同样这些场不反手：赢 ${f.base_wins} 笔，<b class="${cls(f.base_pnl)}">${fmt(f.base_pnl, 2, true)} U</b><br>` +
+              `反手比不反手 <b class="${cls(diff)}">${diff >= 0 ? "多赚" : "少赚"} ${fmt(Math.abs(diff), 2)} U</b>` : "刚开始，还没有结算的") + (f.waiting ? `<br>${f.waiting} 笔在等结果` : "") + `</div>`; })()}${(() => { const l = d.live; if (!(LV.on && LV.periods[m]) && !l.n && !l.waiting && !l.skipped) return "";
           return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#f5b83d">实盘</b>${LV.on && LV.periods[m] ? "" : "（已关）"}：` +
             (l.n ? `${l.n} 笔，赢 ${l.wins} 笔，<b class="${cls(l.pnl)}">${fmt(l.pnl, 2, true)} U</b>` : "还没有结算的") + (l.waiting ? `，${l.waiting} 笔在等结果` : "") +
             (l.lost_24h >= LV.day_stop ? `<br><span class="neg">24 小时已亏 ${fmt(l.lost_24h, 2)} U，到上限，暂停买入</span>` : "") +
@@ -1390,7 +1395,8 @@ function renderTh() {
   $("thV").innerHTML = !tot ? "刚开始，还没有结算的交易。5 分钟的最快，几个小时就会有数据。"
     : `三个周期一共 <b>${tot}</b> 笔，合计 <b class="${cls(pnl)}">${fmt(pnl, 2, true)} U</b>。` + P.map(([m, name]) => `${name} ${B[m].n} 笔`).join("，") +
       `。<br><span class="muted">每个周期满 200 笔再下结论，之前赚了亏了都可能只是运气。</span>`;
-  tsLines($("thCurve"), P.map(([m, name, color]) => ({ name, color, pts: B[m].curve.length ? [[B[m].curve[0][0] - m * 60000, 0], ...B[m].curve] : [] })),
+  const fc = B[5].flip && B[5].flip.curve.length ? [{ name: "5 分钟 · 反手版", color: "#3ad6a0", pts: [[B[5].flip.curve[0][0] - 300000, 0], ...B[5].flip.curve] }] : [];
+  tsLines($("thCurve"), P.map(([m, name, color]) => ({ name, color, pts: B[m].curve.length ? [[B[m].curve[0][0] - m * 60000, 0], ...B[m].curve] : [] })).concat(fc),
     { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有结算的交易" });
   const rows = P.flatMap(([m, name, color]) => B[m].trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
   const lrows = P.flatMap(([m, name, color]) => B[m].live.trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);

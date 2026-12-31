@@ -125,6 +125,17 @@ def market(rs, ev, mins, need=None):
     return out
 
 
+def quotes(ev, side):
+    """这一边现在的最高买价和最低卖价：{"bid": (价格, 数量) 或 None, "ask": (...) 或 None}。"""
+    book = collector.http_json(f"https://clob.polymarket.com/book?token_id={ev['tokens'][side]}", 10)
+    out = {}
+    for k, pick in (("bid", max), ("ask", min)):
+        rows = [(float(a["price"]), float(a["size"])) for a in book.get(k + "s", [])]
+        px = pick(r[0] for r in rows) if rows else None
+        out[k] = (px, sum(s for q, s in rows if q == px)) if rows else None
+    return out
+
+
 # ---------------------------------------------------------------- 校准检验（历史）
 def calibrate(candles, lookback=240, mins=15):
     """对每一场、第 1 分钟到倒数第 2 分钟的模型概率，统计"说 x% 的时候实际涨了多少"。"""

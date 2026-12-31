@@ -92,6 +92,61 @@ def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE, fee_rate=None):
     return None
 
 
+# ---------------------------------------------------------------- 反手版（只模拟，用来和"不反手"对比）
+FLIP_MINS = (5,)                                                 # 只在 5 分钟上试
+
+
+def flip_follow(fb, o):
+    """主账本买了一笔：反手账本照样买一笔（同样的价格和份数）。"""
+    if fb["open"] or fb["last_round"] == o["round"]:
+        return
+    fb["open"] = dict(o, flips=0, first_side=o["side"])
+    fb["cash"] -= o["stake"]
+    fb["last_round"] = o["round"]
+    if fb["start_t"] is None:
+        fb["start_t"] = o["t"]
+
+
+def need_flip(o, now, L, p_start, p_now):
+    """持仓方向已经错了（买涨却跌回开场价以下 / 买跌却涨回开场价以上），而且离结束还有 30 秒以上。"""
+    if not o or now >= o["round"] + L - 30_000:
+        return False
+    return p_now < p_start if o["side"] == "up" else p_now > p_start
+
+
+def flip(o, now, bid, ask, fee_rate):
+    """按买一价卖掉手里的票，用卖回来的钱按卖一价买反方向。做不了返回原因，做了返回 None。"""
+    if not bid or not ask:
+        return "没有对手单"
+    (bp, bs), (ap, as_) = bid, ask
+    if o["shares"] > bs:
+        return "买一档的量不够卖"
+    if ap > 0.98:
+        return "反方向票价超过 0.98"
+    got = o["shares"] * bp * (1 - fee_rate * (1 - bp))             # 卖出也收手续费
+    shares = got * (1 - fee_rate * (1 - ap)) / ap
+    if shares > as_:
+        return "卖一档的量不够买"
+    o.setdefault("log", []).append([now, o["side"], bp, ap])
+    o.update(side="down" if o["side"] == "up" else "up", shares=round(shares, 4), price=ap, flips=o["flips"] + 1)
+    return None
+
+
+def flip_summary(fb, b):
+    """反手账本的结果，以及同样这些场次"不反手"的结果。"""
+    ts = [t for t in fb["trades"] if t.get("src") == "官方"]
+    rounds = {t["round"] for t in ts}
+    same = [t for t in b["trades"] if t["round"] in rounds and t.get("src") == "官方"]
+    cum, curve = 0.0, []
+    for t in ts:
+        cum += t["pnl"]; curve.append([t["settled"], round(cum, 2)])
+    return dict(n=len(ts), wins=sum(t["win"] for t in ts), pnl=round(cum, 2), flipped=sum(1 for t in ts if t["flips"]),
+                flips=sum(t["flips"] for t in ts), base_n=len(same), base_wins=sum(t["win"] for t in same),
+                base_pnl=round(sum(t["pnl"] for t in same), 2), waiting=len(fb.get("waiting", [])) + bool(fb["open"]), curve=curve[-3000:],
+                trades=[dict(round=t["round"], first=t["first_side"], side=t["side"], flips=t["flips"], result=t["result"], win=t["win"],
+                             pnl=t["pnl"]) for t in ts[-40:][::-1]])
+
+
 def summary(b):
     ts = [t for t in b["trades"] if t.get("src") == "官方"]
     n, cum, curve = len(ts), 0.0, []
@@ -107,9 +162,10 @@ def summary(b):
                              win=t["win"], pnl=t["pnl"], stake=t["stake"]) for t in ts[-40:][::-1]])
 
 
-def demo(mins, seed=4):
-    """演示：假行情，假设票价 = 公式算的概率 + 1 分钱。"""
+def demo(mins, seed=4, flip_book=None):
+    """演示：假行情，假设票价 = 公式算的概率 + 1 分钱。flip_book：同时记一份"反手版"。"""
     b, L, th = p.new_book(START), mins * p.M, TH[mins]
+    fb = flip_book
     cs = p.demo_candles(1440 * (3 if mins == 5 else 8 if mins == 15 else 14), seed + mins)
     idx = {c[0]: i for i, c in enumerate(cs)}
     for rs in range((cs[0][0] // L + 1) * L, cs[-1][0] - L, L):
@@ -122,8 +178,15 @@ def demo(mins, seed=4):
             if side:
                 pr = p.prob_up(p_start, px, 0.0007, mins - k)
                 up = round(min(0.99, max(0.01, pr + 0.01)), 2); dn = round(min(0.99, max(0.01, 1 - pr + 0.01)), 2)
-                enter(b, now, rs, L, side, p_start, px, {"up": (up, 1e6), "down": (dn, 1e6), "slug": "demo"})
+                if enter(b, now, rs, L, side, p_start, px, {"up": (up, 1e6), "down": (dn, 1e6), "slug": "demo"}) is None and fb is not None and rs > cs[-1][0] - 1440 * p.M:
+                    flip_follow(fb, b["open"])
+            elif fb is not None and fb["open"] and fb["open"]["round"] == rs and need_flip(fb["open"], now, L, p_start, px):
+                pr = p.prob_up(p_start, px, 0.0007, mins - k)
+                ps = pr if fb["open"]["side"] == "up" else 1 - pr
+                flip(fb["open"], now, (round(max(0.01, ps - 0.01), 2), 1e6), (round(min(0.99, 1 - ps + 0.01), 2), 1e6), FEE_RATE[mins])
+        if fb is not None and fb["open"]:
+            p.settle(fb, rs, p_start, cs[idx[rs + L - p.M]][2], rs + L)
         p.settle(b, rs, p_start, cs[idx[rs + L - p.M]][2], rs + L)
-    for t in b["trades"]:
+    for t in b["trades"] + (fb["trades"] if fb is not None else []):
         t["src"] = "官方"
     return b

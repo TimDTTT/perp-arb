@@ -1026,6 +1026,12 @@ def test_thresh():
         assert need in ("up", "down")
         return {need: (0.9, 1e6), "slug": "x"}
     p.market = fake_market
+    keep["quotes"] = p.quotes
+    qlog = []
+    def fake_quotes(e, side):
+        qlog.append(side)
+        return dict(bid=(0.30, 1e6), ask=(0.72, 1e6))
+    p.quotes = fake_quotes
     appmod.time = types.SimpleNamespace(time=lambda: clock[0] / 1000)
     rs = 500_000 * p.HOUR
     async def step(minute):
@@ -1040,10 +1046,24 @@ def test_thresh():
         assert await step(2) and B[5]["open"]["side"] == "up" and not B[15]["open"] and not B[60]["open"]
         px[0] = 100.2                                      # +0.20%：15 分钟也触发，1 小时还不够
         await step(3); assert B[15]["open"]["price"] == 0.9 and not B[60]["open"] and B[5]["open"]["move"] == 0.1
+        # 反手版（只有 5 分钟有）：跟着主账本买；价格跌回开场价以下 → 卖掉买反方向；主账本不动
+        F = s.thresh[5]["flip"]
+        assert F["open"]["side"] == "up" and F["open"]["shares"] == B[5]["open"]["shares"] and "flip" not in s.thresh[15] and qlog == []
+        px[0] = 99.95
+        await step(4)
+        o = F["open"]
+        assert qlog == ["up", "down"] and o["side"] == "down" and o["flips"] == 1 and o["first_side"] == "up" and B[5]["open"]["side"] == "up"
+        assert abs(o["shares"] - 22.1111 * 0.30 * (1 - 0.05 * 0.7) * (1 - 0.05 * 0.28) / 0.72) < 1e-3 and o["stake"] == 20, "卖出、买入都扣手续费"
+        await step(4.2); assert o["flips"] == 1, "方向已经对了，不再反手"
+        px[0] = 100.01
+        await step(4.6); assert o["flips"] == 1 and o["side"] == "down", "最后 30 秒不反手"
         px[0] = 100.0
         await step(6); assert not B[5]["open"] and len(B[5]["waiting"]) == 1, "结束后等官方"
         official[(rs, 5)] = "跌"
         await step(7)
+        ft = F["trades"][0]; fs = th.flip_summary(F, B[5])
+        assert ft["win"] and abs(ft["pnl"] - (ft["shares"] - 20)) < 1e-6 and fs["n"] == 1 and fs["flips"] == 1 and fs["base_pnl"] == -20 and fs["base_wins"] == 0
+        assert th.flip(dict(shares=5, side="up", flips=0), 0, None, (0.5, 9), 0.05) == "没有对手单" and th.flip(dict(shares=5, side="up", flips=0), 0, (0.3, 9), (0.99, 9), 0.05) == "反方向票价超过 0.98"
         t = B[5]["trades"][0]
         assert t["src"] == "官方" and not t["win"] and t["pnl"] == -20 and th.summary(B[5])["n"] == 1 and th.summary(B[15])["waiting"] == 1
         # 关掉 5 分钟：不再买；亏损到上限：也不买，并记下原因
@@ -1084,7 +1104,7 @@ def test_thresh():
             setattr(p, n, f)
     d = th.summary(th.demo(5))
     assert d["n"] > 200 and 0.8 < d["wins"] / d["n"] < 0.97 and abs(d["wins"] / d["n"] - d["avg_price"]) < 0.06, d
-    print("ok  涨跌跟随：门槛、每场一笔、官方结算、真实手续费、实盘（没开不下单、每场一笔、没买到不留持仓）")
+    print("ok  涨跌跟随：门槛、每场一笔、官方结算、真实手续费、实盘（没开不下单、每场一笔、没买到不留持仓）、反手版（只模拟）")
 
 
 def test_polylive():

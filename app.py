@@ -491,7 +491,8 @@ class App:
         """问官方：已经结束、还没核对的场次谁赢了。刚结束的每轮都问，久的 10 分钟问一次，一轮最多 8 场。"""
         p, tried, changed, L = predict15, P.setdefault("tried", {}), False, mins * predict15.M
         rb = P.setdefault("rev", p.new_book())
-        due = [r for r in p.unverified(P["book"], P["snaps"]) | p.unverified(rb, []) if now >= r + L
+        fb = P.get("flip")                                         # 涨跌跟随的"反手版"账本（别的页面没有）
+        due = [r for r in p.unverified(P["book"], P["snaps"]) | p.unverified(rb, []) | (p.unverified(fb, []) if fb else set()) if now >= r + L
                and (r not in tried or now - tried[r] >= (0 if now < r + L + 15 * p.M else 10 * p.M))]
         for r in sorted(due, key=lambda r: (tried.get(r, 0), -r))[:8]:
             tried[r] = now
@@ -504,6 +505,8 @@ class App:
             if ev and ev["result"]:
                 p.apply_official(P["book"], P["snaps"], r, ev["result"], now)
                 p.apply_official(rb, [], r, ev["result"], now)
+                if fb:
+                    p.apply_official(fb, [], r, ev["result"], now)
                 u = next((u for u in P.get("used", []) if u[0] == r), None)
                 if u and ev.get("ptb"):                          # 官方事后公布的开场价，用来核对我们用的开场价
                     P.setdefault("ptb", []).append([r, u[1], ev["ptb"], u[2]])
@@ -655,7 +658,9 @@ class App:
         loop, T = asyncio.get_running_loop(), self.thresh
         if self.args.demo:
             for m in T:
-                T[m]["book"] = thresh.demo(m)
+                if m in thresh.FLIP_MINS:
+                    T[m]["flip"] = predict15.new_book(thresh.START)
+                T[m]["book"] = thresh.demo(m, flip_book=T[m].get("flip"))
             return
         path = os.path.join(self.data_dir, "thresh.json")
         if os.path.exists(path):
@@ -668,6 +673,8 @@ class App:
                     if saved[str(m)].get("live"):
                         T[m]["rev"] = dict(predict15.new_book(0.0), **saved[str(m)]["live"])
                     T[m]["lskips"] = saved[str(m)].get("lskips", {})
+                    if saved[str(m)].get("flip"):
+                        T[m]["flip"] = dict(predict15.new_book(thresh.START), **saved[str(m)]["flip"])
                 self.thresh_cfg = thresh.clean_cfg(saved.get("cfg"))
             except (ValueError, KeyError, TypeError):
                 log.exception("涨跌跟随账本读不出来，原文件改名保留，从头记账")
@@ -686,7 +693,7 @@ class App:
         if self.args.demo:
             return
         path = os.path.join(self.data_dir, "thresh.json")
-        out = {m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:]), live=P.get("rev"),
+        out = {m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:]), live=P.get("rev"), flip=P.get("flip"),
                        lskips=dict(list(P.get("lskips", {}).items())[-500:])) for m, P in self.thresh.items()}
         with open(path + ".tmp", "w") as f:
             json.dump(dict(out, cfg=self.thresh_cfg), f)
@@ -712,12 +719,27 @@ class App:
             P["errors"].pop("price", None) if fresh else P["errors"].__setitem__("price", "Bitget 价格延迟，暂停买入")
             lb = P.setdefault("rev", p.new_book(0.0))              # 实盘账本（借用"rev"这个位置，官方结算会一并处理）
             changed |= p.close_round(b, now, L, by_t) | p.close_round(lb, now, L, by_t)
+            fb = P.setdefault("flip", p.new_book(thresh.START)) if mins in thresh.FLIP_MINS else None   # 反手版：只模拟
+            if fb:
+                changed |= p.close_round(fb, now, L, by_t)
             rs = now // L * L
             first = by_t.get(rs)
             if first and fresh:
                 p_start, p_now = first[1], cs[-1][2]
                 P["now"] = dict(round=rs, move=round((p_now / p_start - 1) * 100, 4), th=round(th * 100, 3), t=now)
                 side = thresh.signal(b, now, rs, L, p_start, p_now, th) if cfg["on"][str(mins)] else None   # 关掉的周期不买，已买的照常结算
+                fo = fb["open"] if fb else None
+                if fo and fo["round"] == rs and thresh.need_flip(fo, now, L, p_start, p_now):
+                    try:                                           # 方向错了：卖掉，买反方向
+                        ev = await run(p.event, rs, mins)
+                        other = "down" if fo["side"] == "up" else "up"
+                        q1, q2 = (await run(p.quotes, ev, fo["side"]), await run(p.quotes, ev, other)) if ev else ({}, {})
+                        fwhy = thresh.flip(fo, now, q1.get("bid"), q2.get("ask"), thresh.FEE_RATE[mins])
+                    except Exception as ex:
+                        fwhy = f"读不到盘口：{type(ex).__name__}"
+                    if fwhy:
+                        fo["flip_fail"] = fo.get("flip_fail", 0) + 1; fo["flip_why"] = fwhy
+                    changed = True
                 if side and cfg["day_stop"] and thresh.lost_24h(b, now) >= cfg["day_stop"]:
                     changed |= P["skips"].get(str(rs)) != "24 小时亏损到上限"
                     P["skips"][str(rs)] = "24 小时亏损到上限"
@@ -730,6 +752,8 @@ class App:
                             why = "这一边没有人卖"
                         if mkt:
                             why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt, cfg["stake"], thresh.FEE_RATE[mins])
+                            if not why and fb:
+                                thresh.flip_follow(fb, b["open"])
                             lwhy = thresh.live_ready(lb, now, rs, lv, mins) if not why else ""
                             if lwhy is None:                       # 模拟买了，实盘也开着：真的下单
                                 lb["last_round"] = rs              # 先记下"这一场试过了"，不管成不成都不再重复下单
@@ -776,7 +800,7 @@ class App:
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
             lsk = list(P.get("lskips", {}).items())
-            out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
+            out[m] = dict(thresh.summary(P["book"]), flip=thresh.flip_summary(P["flip"], P["book"]) if P.get("flip") else None, th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
                           live=dict(thresh.summary(P.get("rev") or predict15.new_book(0.0)), last_skip=lsk[-1][1] if lsk else None,
                                     last_skip_round=int(lsk[-1][0]) if lsk else None, skipped=len(lsk),
                                     claim_err=next((t["claim_err"] for t in (P.get("rev") or {}).get("trades", [])[::-1] if t.get("claim_err") and not t.get("claimed")), None),

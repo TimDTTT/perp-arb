@@ -145,7 +145,7 @@ sudo systemctl restart perp-arb
 | `sentiment.py` | BTC 账户情绪反转模拟盘 |
 | `chainlink.py` | 读 Chainlink BTC/USD 实时价格（官方判输赢的来源），给涨跌预测模型当开场价和现价；读不到就退回 Bitget |
 | `predict15.py` | BTC 15 分钟涨跌预测模拟盘 |
-| `thresh.py` | 涨跌跟随模拟盘 |
+| `thresh.py` | 涨跌跟随模拟盘。另有一个只模拟的"反手版"账本（5 分钟），用来对比 |
 | `polylive.py` | Polymarket 账户：保存账户、测试连接、实盘下单（官方 SDK `polymarket-client`，`pip install -r requirements-live.txt`）。实盘默认关，在"涨跌跟随 → 配置"里开；只发"全部成交否则取消"的限价买单。私钥存在 `data/polymarket.account.json`，不进 git |
 | `dual1h.py` | 双指标 1 小时模拟盘 |
 | `alerts.py` | 微信提醒（Server酱 / PushPlus / 企业微信） |
