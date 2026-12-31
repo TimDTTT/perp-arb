@@ -210,6 +210,10 @@ def buy(acct, slug, side, amount, max_price, make=None):
         name = type(ex).__name__
         if name == "InsufficientLiquidityError":
             return dict(ok=False, error="这个价格买不到（盘口的量不够）")
+        if "fully filled or killed" in str(ex) or "couldn't be fully filled" in str(ex):
+            return dict(ok=False, error="这个价格买不到（没有全部成交，已取消，没有花钱）")
+        if "not enough balance" in str(ex).lower():
+            return dict(ok=False, error="账户余额不够（赢的钱可能还没领回余额）")
         return dict(ok=False, step=step, unsure=step == "下单" and name in ("TransportError", "TimeoutError", "ConnectionLostError"),
                     error="在「" + step + "」这一步失败：" + _scrub(f"{name}: {ex}", acct))
 

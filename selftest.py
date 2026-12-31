@@ -1179,6 +1179,7 @@ def test_polylive():
     r = run(Fake(R(ok=False, code="fok_not_filled", message="x"))); assert not r["ok"] and "买不到" in r["error"] and not r.get("unsure")
     r = run(Fake(R(ok=False, code="not_enough_balance", message="x"))); assert "余额不够" in r["error"]
     r = run(Fake(R(ok=True, status="delayed", making_amount="0", taking_amount="0", order_id="o2"))); assert not r["ok"] and r["unsure"] and "o2" in r["error"], "没确认成交不能当成买到了"
+    r = run(Fake(fail=RuntimeError("order couldn't be fully filled. FOK orders are fully filled or killed."))); assert r["error"].startswith("这个价格买不到") and not r.get("unsure")
     class TransportError(Exception): pass
     r = run(Fake(fail=TransportError(f"断了 {K}"))); assert not r["ok"] and r["unsure"] and K not in r["error"], "下单途中断线：不确定有没有成交"
     # 领取：没填 Relayer Key 不领；填了就领；已经领过的不算失败；报错里不带 Key
