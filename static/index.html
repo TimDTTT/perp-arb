@@ -292,7 +292,8 @@
       <button class="btn" id="thCfgBtn" style="white-space:nowrap">⚙ 配置</button>
     </div>
     <div class="card panel" id="thCfg" style="display:none;margin-bottom:14px">
-      <h2>配置<span class="s">保存后，从下一次买入开始生效；已经买入的照常结算</span></h2>
+      <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">配置<span class="s">保存后，从下一次买入开始生效；已经买入的照常结算</span></h2>
+        <button class="btn" id="thCfgClose">收起 ▲</button></div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px 28px;margin-top:10px;font-size:13px">
         <div><div class="muted" style="margin-bottom:8px">交易哪些周期</div>
           <label style="display:block;margin:5px 0"><input type="checkbox" id="thOn5"> 5 分钟</label>
@@ -340,19 +341,19 @@
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
     <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
       <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span></div><div id="thCurve"></div></div>
-    <div class="card tablebox" id="thLiveBox" style="display:none"><h2 style="padding:12px 14px 0">实盘记录<span class="s">真实成交，按实际花的钱和到手的份数算</span></h2><table>
+    <details class="card tablebox" id="thLiveBox" style="display:none"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">实盘记录 <span class="s" id="thLiveCnt" style="font-weight:400"></span></summary><table>
       <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>花了<span class="s">U</span></th><th>成交价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
-      <tbody id="thLiveTr"></tbody></table></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">模拟记录<span class="s">三个周期合在一起，最近 60 笔</span></h2><table>
+      <tbody id="thLiveTr"></tbody></table></details>
+    <details class="card tablebox"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">模拟记录 <span class="s" id="thCnt" style="font-weight:400"></span></summary><table>
       <thead><tr><th>场次</th><th class="l">周期</th><th>第几分钟买的</th><th>当时涨跌</th><th class="l">买</th><th>票价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
-      <tbody id="thTr"></tbody></table></div>
-    <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
+      <tbody id="thTr"></tbody></table></details>
+    <details class="card tablebox"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">规则说明</summary><div style="padding:0 14px 14px;color:var(--ink-2);font-size:12.5px;line-height:1.8">
       <b style="color:var(--ink);font-weight:500">门槛：</b>5 分钟 0.083%，15 分钟 0.140%，1 小时 0.282%，都是这种周期平时的平均涨跌幅（币安 BTC 三个月实测）。开跑前定死，不调。
       <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
       <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
       <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
       <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要"领取"后才回到余额：账户里填了 Relayer API Key 就自动领，没填要到 Polymarket 网站上点"Claim"。
-    </div>
+    </div></details>
   </section>
 
   <!-- ======================= 回测 ======================= -->
@@ -1330,6 +1331,7 @@ $("thTest").onclick = async () => {
   } catch (e) { $("thTestMsg").innerHTML = '<span class="neg">✗ ' + esc(e.message) + '</span>'; }
   $("thTest").disabled = false;
 };
+$("thCfgClose").onclick = () => { $("thCfg").style.display = "none"; };
 $("thCfgBtn").onclick = () => { const on = $("thCfg").style.display === "none"; $("thCfg").style.display = on ? "block" : "none"; if (on && TH) { fillThCfg(); $("thMsg").textContent = ""; } };
 $("thSave").onclick = async () => {
   const stake = +$("thStake").value, stop = +$("thStop").value;
@@ -1348,6 +1350,7 @@ $("thSave").onclick = async () => {
       body: JSON.stringify({ on: { 5: $("thOn5").checked, 15: $("thOn15").checked, 60: $("thOn60").checked }, stake, day_stop: stop,
         live: { on: lon, periods: lp, stake: ls, day_stop: lstop } }) });
     TH.cfg = r.cfg; fillThCfg(); renderTh(); $("thMsg").innerHTML = '<span class="pos">✓ 已保存</span>';
+    setTimeout(() => { $("thCfg").style.display = "none"; }, 900);
   } catch (e) { $("thMsg").innerHTML = '<span class="neg">没保存上：' + esc(e.message) + '</span>'; }
 };
 async function stopLive() {
@@ -1391,7 +1394,8 @@ function renderTh() {
     { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有结算的交易" });
   const rows = P.flatMap(([m, name, color]) => B[m].trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
   const lrows = P.flatMap(([m, name, color]) => B[m].live.trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
-  $("thLiveBox").style.display = lrows.length ? "block" : "none";
+  $("thLiveBox").style.display = lrows.length ? "block" : "none"; $("thLiveCnt").textContent = `最近 ${lrows.length} 笔，点开查看`;
+  $("thCnt").textContent = `三个周期合在一起，最近 ${rows.length} 笔，点开查看`;
   $("thLiveTr").innerHTML = lrows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td class="l">${sd(t.side)}</td><td>${fmt(t.stake, 2)}</td><td>${fmt(t.price, 3)}</td>
       <td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td><td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("");
   $("thTr").innerHTML = rows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td>${fmt(t.k, 1)}</td><td class="${cls(t.move)}">${fmt(t.move, 3, true)}%</td>
