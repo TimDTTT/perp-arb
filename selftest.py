@@ -977,7 +977,14 @@ def test_thresh():
     assert th.enter(b, rs + p.M, rs, L, "up", 100, 100.09, mk) is None and b["open"]["move"] == 0.09 and b["cash"] == 1950
     assert th.signal(b, rs + 2 * p.M, rs, L, 100, 101, th.TH[5]) is None, "每场一笔"
     # 整个循环：触发 → 买入 → 等官方 → 记账；三个周期互不影响
-    s = types.SimpleNamespace(thresh={m: dict(book=p.new_book(th.START), snaps=[], errors={}, skips={}, now=None) for m in th.TH})
+    c = th.clean_cfg(dict(on={"15": False, "5": 1}, stake=9999, day_stop=-3, key="x"))
+    assert c == dict(on={"5": True, "15": False, "60": True}, stake=500, day_stop=0) and th.clean_cfg("x")["stake"] == 50 and th.clean_cfg(dict(stake=True))["stake"] == 50
+    b2 = p.new_book(th.START)
+    assert th.enter(b2, rs + p.M, rs, L, "up", 100, 100.09, mk, 10) is None and b2["open"]["stake"] == 10 and b2["cash"] == 1990
+    b2["trades"] = [dict(pnl=-50, settled=rs), dict(pnl=20, settled=rs), dict(pnl=-500, settled=rs - 90_000_000)]
+    assert th.lost_24h(b2, rs + p.M) == 30
+    s = types.SimpleNamespace(thresh={m: dict(book=p.new_book(th.START), snaps=[], errors={}, skips={}, now=None) for m in th.TH},
+                              thresh_cfg=th.clean_cfg(dict(stake=20)))
     for n in ("_predict_official", "_thresh_step"):
         setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
     clock, official, px = [0], {}, [100.0]
@@ -1007,7 +1014,14 @@ def test_thresh():
         official[(rs, 5)] = "跌"
         await step(7)
         t = B[5]["trades"][0]
-        assert t["src"] == "官方" and not t["win"] and t["pnl"] == -50 and th.summary(B[5])["n"] == 1 and th.summary(B[15])["waiting"] == 1
+        assert t["src"] == "官方" and not t["win"] and t["pnl"] == -20 and th.summary(B[5])["n"] == 1 and th.summary(B[15])["waiting"] == 1
+        # 关掉 5 分钟：不再买；亏损到上限：也不买，并记下原因
+        s.thresh_cfg = th.clean_cfg(dict(on={"5": False}, stake=20)); px[0] = 100.5
+        await step(11); assert not B[5]["open"] and len(B[5]["trades"]) + len(B[5]["waiting"]) == 1, "关掉的周期不买"
+        s.thresh_cfg = th.clean_cfg(dict(stake=20, day_stop=15))
+        await step(16); assert not B[5]["open"] and "24 小时亏损到上限" in s.thresh[5]["skips"].values()
+        s.thresh_cfg = th.clean_cfg(dict(stake=20, day_stop=25))
+        await step(21); assert B[5]["open"] and B[5]["open"]["stake"] == 20, "没到上限照常买"
     try:
         asyncio.run(go())
     finally:

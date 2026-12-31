@@ -66,6 +66,7 @@ class App:
         self.chainlink = chainlink.Feed()                                                # 官方判输赢用的价格
         self.thresh = {m: dict(book=predict15.new_book(thresh.START), snaps=[], errors={}, skips={}, now=None)
                        for m in thresh.TH}                                               # 涨跌跟随模拟盘：5 分钟 / 15 分钟 / 1 小时
+        self.thresh_cfg = thresh.clean_cfg({})
         self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
                      for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
         self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], now=None,
@@ -662,6 +663,7 @@ class App:
                 for m in T:
                     T[m]["book"] = dict(predict15.new_book(thresh.START), **saved[str(m)]["book"])
                     T[m]["skips"] = saved[str(m)].get("skips", {})
+                self.thresh_cfg = thresh.clean_cfg(saved.get("cfg"))
             except (ValueError, KeyError, TypeError):
                 log.exception("涨跌跟随账本读不出来，原文件改名保留，从头记账")
                 os.replace(path, f"{path}.bad-{int(time.time())}")
@@ -670,15 +672,22 @@ class App:
         while True:
             try:
                 if await self._thresh_step(run):
-                    with open(path + ".tmp", "w") as f:
-                        json.dump({m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:])) for m, P in T.items()}, f)
-                    os.replace(path + ".tmp", path)
+                    self._thresh_save()
             except Exception:
                 log.exception("涨跌跟随模拟盘出错")
             await asyncio.sleep(15)
 
+    def _thresh_save(self):
+        if self.args.demo:
+            return
+        path = os.path.join(self.data_dir, "thresh.json")
+        out = {m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:])) for m, P in self.thresh.items()}
+        with open(path + ".tmp", "w") as f:
+            json.dump(dict(out, cfg=self.thresh_cfg), f)
+        os.replace(path + ".tmp", path)
+
     async def _thresh_step(self, run):
-        p = predict15
+        p, cfg = predict15, self.thresh_cfg
         try:
             cs = await run(p.fetch_1m_recent)
         except Exception as ex:
@@ -696,8 +705,11 @@ class App:
             if first and fresh:
                 p_start, p_now = first[1], cs[-1][2]
                 P["now"] = dict(round=rs, move=round((p_now / p_start - 1) * 100, 4), th=round(th * 100, 3), t=now)
-                side = thresh.signal(b, now, rs, L, p_start, p_now, th)
-                if side:
+                side = thresh.signal(b, now, rs, L, p_start, p_now, th) if cfg["on"][str(mins)] else None   # 关掉的周期不买，已买的照常结算
+                if side and cfg["day_stop"] and thresh.lost_24h(b, now) >= cfg["day_stop"]:
+                    changed |= P["skips"].get(str(rs)) != "24 小时亏损到上限"
+                    P["skips"][str(rs)] = "24 小时亏损到上限"
+                elif side:
                     why = "读不到票价"
                     try:
                         ev = await run(p.event, rs, mins)
@@ -705,7 +717,7 @@ class App:
                         if ev and not mkt:
                             why = "这一边没有人卖"
                         if mkt:
-                            why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt)
+                            why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt, cfg["stake"])
                         P["errors"].pop("market", None)
                     except Exception as ex:
                         P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
@@ -725,7 +737,18 @@ class App:
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
             out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why)
-        return web.json_response(dict(books=out, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
+        live = dict(ready=False, connected=False, note="实盘下单还没有接通：现在所有买入都是模拟的，不会动用任何账户里的钱。")
+        return web.json_response(dict(books=out, cfg=self.thresh_cfg, live=live, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
+
+    async def api_thresh_config(self, req):
+        """保存页面上的设置。只影响之后的模拟买入；这里不接收也不保存任何账户、私钥。"""
+        try:
+            d = await req.json()
+        except ValueError:
+            return web.json_response(dict(error="格式不对"), status=400)
+        self.thresh_cfg = thresh.clean_cfg(dict(on=d.get("on"), stake=d.get("stake"), day_stop=d.get("day_stop")) if isinstance(d, dict) else {})
+        self._thresh_save()
+        return web.json_response(dict(ok=True, cfg=self.thresh_cfg))
 
     async def api_dual1h(self, req):
         now, out = int(time.time() * 1000), {}
@@ -1056,6 +1079,7 @@ def main():
         web.post("/api/alert/test", a.api_alert_test),
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),
+        web.post("/api/thresh/config", a.api_thresh_config),
         web.get("/api/backtest", a.api_backtest_get),
         web.post("/api/backtest", a.api_backtest_post),
         web.post("/api/paper/reset", a.reset_paper),

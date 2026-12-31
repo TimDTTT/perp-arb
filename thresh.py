@@ -21,10 +21,24 @@ def signal(b, now, rs, L, p_start, p_now, th):
     return ("up" if move > 0 else "down") if abs(move) >= th else None
 
 
-def enter(b, now, rs, L, side, p_start, p_now, mkt):
+def clean_cfg(d):
+    """页面上能改的设置：哪些周期开着、每笔金额、24 小时亏损上限（0 = 不限）。"""
+    d = d if isinstance(d, dict) else {}
+    on = d.get("on") if isinstance(d.get("on"), dict) else {}
+    num = lambda v, lo, hi, dv: min(hi, max(lo, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else dv
+    return dict(on={str(m): bool(on.get(str(m), True)) for m in TH}, stake=round(num(d.get("stake"), 1, 500, STAKE), 2),
+                day_stop=round(num(d.get("day_stop"), 0, 100000, 0), 2))
+
+
+def lost_24h(b, now):
+    """最近 24 小时已结算的净亏损（赚的算 0）。"""
+    return max(0.0, -sum(t["pnl"] for t in b["trades"] if t.get("settled", 0) > now - 86_400_000))
+
+
+def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE):
     """按卖一价买入。买不了就返回原因，买了返回 None。"""
     price, size = mkt[side]
-    stake = min(STAKE, b["cash"])
+    stake = min(stake, b["cash"])
     fee = stake * FEE_PCT / 100
     if stake <= 0:
         return "模拟资金用完了"

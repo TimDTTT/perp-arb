@@ -287,7 +287,31 @@
 
   <!-- ======================= 涨跌跟随模拟盘 ======================= -->
   <section id="th" class="on">
-    <div class="sub">一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 50 U，按官方结果记账。只模拟，不下单。</div>
+    <div style="display:flex;gap:14px;align-items:flex-start;justify-content:space-between">
+      <div class="sub" id="thSub" style="margin-bottom:12px"></div>
+      <button class="btn" id="thCfgBtn" style="white-space:nowrap">⚙ 配置</button>
+    </div>
+    <div class="card panel" id="thCfg" style="display:none;margin-bottom:14px">
+      <h2>配置<span class="s">保存后，从下一次买入开始生效；已经买入的照常结算</span></h2>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:18px 28px;margin-top:10px;font-size:13px">
+        <div><div class="muted" style="margin-bottom:8px">交易哪些周期</div>
+          <label style="display:block;margin:5px 0"><input type="checkbox" id="thOn5"> 5 分钟</label>
+          <label style="display:block;margin:5px 0"><input type="checkbox" id="thOn15"> 15 分钟</label>
+          <label style="display:block;margin:5px 0"><input type="checkbox" id="thOn60"> 1 小时</label></div>
+        <div><div class="muted" style="margin-bottom:8px">每笔下单金额（U，1～500）</div>
+          <input type="number" id="thStake" min="1" max="500" step="1" style="width:130px">
+          <div class="muted" style="margin:14px 0 8px">24 小时亏损上限（U，填 0 表示不限）</div>
+          <input type="number" id="thStop" min="0" step="10" style="width:130px">
+          <div class="muted" style="margin-top:6px;font-size:12px">每个周期分开算。亏到这个数，这个周期就停止买入，等 24 小时内的亏损降下来再继续。</div></div>
+        <div><div class="muted" style="margin-bottom:8px">下单方式</div>
+          <label style="display:block;margin:5px 0"><input type="radio" name="thMode" checked> 模拟（现在用的）</label>
+          <label style="display:block;margin:5px 0;opacity:.55"><input type="radio" name="thMode" disabled> 实盘 · Polymarket <span class="pill bad">未接通</span></label>
+          <div style="margin-top:10px;padding:10px 12px;border:1px dashed var(--axis);border-radius:8px;font-size:12.5px;line-height:1.8;color:var(--ink-2)">
+            账户：<b style="color:var(--ink)">未连接</b><br>可用余额：—<br><span id="thLive"></span>
+            <br>接通后，账户密钥只从运行这台机器的环境变量读取，<b style="color:var(--ink)">不会在这个网页上填写或显示</b>。</div></div>
+      </div>
+      <div style="margin-top:16px"><button class="btn primary" id="thSave">保存</button> <span class="msg" id="thMsg"></span></div>
+    </div>
     <div class="verdict" id="thV" style="margin:0 0 14px"></div>
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
     <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
@@ -1236,14 +1260,32 @@ async function refreshTh(force) {
   if (!force && Date.now() - thLast < 15000) return;
   thLast = Date.now(); TH = await api("/api/thresh"); renderTh();
 }
+function fillThCfg() {
+  const c = TH.cfg; for (const m of [5, 15, 60]) $("thOn" + m).checked = c.on[m];
+  $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note;
+}
+$("thCfgBtn").onclick = () => { const on = $("thCfg").style.display === "none"; $("thCfg").style.display = on ? "block" : "none"; if (on && TH) { fillThCfg(); $("thMsg").textContent = ""; } };
+$("thSave").onclick = async () => {
+  const stake = +$("thStake").value, stop = +$("thStop").value;
+  if (!(stake >= 1 && stake <= 500)) { $("thMsg").innerHTML = '<span class="neg">每笔金额要在 1 到 500 之间</span>'; return; }
+  if (!(stop >= 0)) { $("thMsg").innerHTML = '<span class="neg">亏损上限不能是负数</span>'; return; }
+  try {
+    const r = await api("/api/thresh/config", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: { 5: $("thOn5").checked, 15: $("thOn15").checked, 60: $("thOn60").checked }, stake, day_stop: stop }) });
+    TH.cfg = r.cfg; fillThCfg(); renderTh(); $("thMsg").innerHTML = '<span class="pos">✓ 已保存</span>';
+  } catch (e) { $("thMsg").innerHTML = '<span class="neg">没保存上：' + esc(e.message) + '</span>'; }
+};
 function renderTh() {
   if (!TH) return;
+  const cf = TH.cfg, offs = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => !cf.on[m]).map(x => x[1]);
+  $("thSub").innerHTML = `一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 <b style="color:var(--ink)">${fmt(cf.stake, cf.stake % 1 ? 2 : 0)} U</b>，按官方结果记账。` +
+    `<b style="color:var(--ink)">只模拟，不下单。</b>` + (cf.day_stop ? ` 24 小时亏损上限 ${fmt(cf.day_stop, 0)} U。` : "") + (offs.length ? ` <span class="neg">已关闭：${offs.join("、")}。</span>` : "");
   const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books;
   const sd = s => `<b class="${s === "up" ? "pos" : "neg"}">${s === "up" ? "涨" : "跌"}</b>`;
   $("thCards").innerHTML = P.map(([m, name, color]) => {
     const d = B[m], win = d.n ? d.wins / d.n : null, sk = Object.entries(d.skips || {}).map(([k, v]) => `${k} ${v} 场`).join("，");
     const err = Object.values(d.errors || {})[0];
-    return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">涨跌超过 ${d.th}% 就跟</span></h2>
+    return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? `涨跌超过 ${d.th}% 就跟` : "已关闭，不再买入"}</span></h2>
       <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
       <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
         : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${sk ? `<br><span class="muted">触发了但没买：${esc(sk)}</span>` : ""}${err ? `<br><span class="neg">${esc(err)}</span>` : ""}</div></div>`;
