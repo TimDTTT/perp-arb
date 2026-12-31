@@ -1047,7 +1047,7 @@ def test_polylive():
     assert not pl.is_local(req(Host="548980.online")) and not pl.is_local(req(Host="192.168.1.5:8080")), "用域名或局域网地址打开"
     far = req(Host="548980.online", **{"X-Forwarded-For": "1.2.3.4", "X-Forwarded-Proto": "https"})
     assert pl.can_set(req(), False) == (True, "") and pl.can_set(far, True) == (True, ""), "本机，或有密码的 https 网页"
-    ok, warn = pl.can_set(far, False); assert not ok and "PERP_ARB_PASSWORD" in warn, "没设密码的网页不让填"
+    ok, warn = pl.can_set(far, False); assert ok and "访问密码" in warn, "没设密码也能填，但要提醒"
     ok, warn = pl.can_set(req(Host="548980.online", **{"X-Forwarded-For": "1.2.3.4"}), True); assert ok and "https" in warn, "不是 https 要提醒"
     assert pl.clean(dict(key="0x" + K.upper(), sig=0, funder="乱填"))[0] == dict(key="0x" + K, sig=0, funder="")
     assert pl.clean(dict(key=K[:-1], sig=0))[0] is None and pl.clean(dict(key=K, sig=7))[0] is None and pl.clean("x")[0] is None
