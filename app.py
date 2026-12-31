@@ -665,6 +665,9 @@ class App:
                 for m in T:
                     T[m]["book"] = dict(predict15.new_book(thresh.START), **saved[str(m)]["book"])
                     T[m]["skips"] = saved[str(m)].get("skips", {})
+                    if saved[str(m)].get("live"):
+                        T[m]["rev"] = dict(predict15.new_book(0.0), **saved[str(m)]["live"])
+                    T[m]["lskips"] = saved[str(m)].get("lskips", {})
                 self.thresh_cfg = thresh.clean_cfg(saved.get("cfg"))
             except (ValueError, KeyError, TypeError):
                 log.exception("涨跌跟随账本读不出来，原文件改名保留，从头记账")
@@ -683,13 +686,19 @@ class App:
         if self.args.demo:
             return
         path = os.path.join(self.data_dir, "thresh.json")
-        out = {m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:])) for m, P in self.thresh.items()}
+        out = {m: dict(book=P["book"], skips=dict(list(P["skips"].items())[-2000:]), live=P.get("rev"),
+                       lskips=dict(list(P.get("lskips", {}).items())[-500:])) for m, P in self.thresh.items()}
         with open(path + ".tmp", "w") as f:
             json.dump(dict(out, cfg=self.thresh_cfg), f)
         os.replace(path + ".tmp", path)
 
     async def _thresh_step(self, run):
         p, cfg = predict15, self.thresh_cfg
+        lv, acct = cfg["live"], None
+        if lv["on"]:
+            acct = polylive.load(self.data_dir)
+            if not acct:
+                lv["on"] = False                                   # 账户被删了：实盘自动关掉
         try:
             cs = await run(p.fetch_1m_recent)
         except Exception as ex:
@@ -701,7 +710,8 @@ class App:
         for mins, P in self.thresh.items():
             b, L, th = P["book"], mins * p.M, thresh.TH[mins]
             P["errors"].pop("price", None) if fresh else P["errors"].__setitem__("price", "Bitget 价格延迟，暂停买入")
-            changed |= p.close_round(b, now, L, by_t)
+            lb = P.setdefault("rev", p.new_book(0.0))              # 实盘账本（借用"rev"这个位置，官方结算会一并处理）
+            changed |= p.close_round(b, now, L, by_t) | p.close_round(lb, now, L, by_t)
             rs = now // L * L
             first = by_t.get(rs)
             if first and fresh:
@@ -719,7 +729,19 @@ class App:
                         if ev and not mkt:
                             why = "这一边没有人卖"
                         if mkt:
-                            why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt, cfg["stake"])
+                            why = thresh.enter(b, now, rs, L, side, p_start, p_now, mkt, cfg["stake"], thresh.FEE_RATE[mins])
+                            lwhy = thresh.live_ready(lb, now, rs, lv, mins) if not why else ""
+                            if lwhy is None:                       # 模拟买了，实盘也开着：真的下单
+                                lb["last_round"] = rs              # 先记下"这一场试过了"，不管成不成都不再重复下单
+                                fill = await run(polylive.buy, acct, mkt["slug"], side, lv["stake"], min(0.98, mkt[side][0] + 0.01))
+                                if fill["ok"]:
+                                    thresh.live_open(lb, now, rs, L, side, p_start, p_now, mkt["slug"], fill)
+                                else:
+                                    lwhy = fill["error"]
+                                    log.warning("实盘下单没成：%s 分钟 %s：%s", mins, rs, lwhy)
+                                changed = True
+                            if lwhy:
+                                P.setdefault("lskips", {})[str(rs)] = lwhy
                         P["errors"].pop("market", None)
                     except Exception as ex:
                         P["errors"]["market"] = f"{type(ex).__name__}: {ex}"
@@ -738,19 +760,28 @@ class App:
             why = {}
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
-            out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why)
+            lsk = list(P.get("lskips", {}).items())
+            out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
+                          live=dict(thresh.summary(P.get("rev") or predict15.new_book(0.0)), last_skip=lsk[-1][1] if lsk else None,
+                                    last_skip_round=int(lsk[-1][0]) if lsk else None, skipped=len(lsk),
+                                    lost_24h=round(thresh.lost_24h(P.get("rev") or predict15.new_book(0.0), int(time.time() * 1000)), 2)))
         ok, warn = polylive.can_set(req, self.has_password)
-        live = dict(ready=False, local=ok, warn=warn, account=polylive.public(polylive.load(self.data_dir)),
-                    note="实盘下单还没有接通：现在所有买入都是模拟的，不会动用任何账户里的钱。")
+        live = dict(ready=True, local=ok, warn=warn, account=polylive.public(polylive.load(self.data_dir)),
+                    note="实盘开着的时候：模拟盘每买一笔，就用这个账户真的买一笔（金额按下面的实盘设置）。关着的时候只模拟。")
         return web.json_response(dict(books=out, cfg=self.thresh_cfg, live=live, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
 
     async def api_thresh_config(self, req):
-        """保存页面上的设置。只影响之后的模拟买入；这里不接收也不保存任何账户、私钥。"""
+        """保存页面上的设置（包括实盘开关和金额）。这里不接收也不保存私钥。"""
         try:
             d = await req.json()
         except ValueError:
             return web.json_response(dict(error="格式不对"), status=400)
-        self.thresh_cfg = thresh.clean_cfg(dict(on=d.get("on"), stake=d.get("stake"), day_stop=d.get("day_stop")) if isinstance(d, dict) else {})
+        new = thresh.clean_cfg(dict(on=d.get("on"), stake=d.get("stake"), day_stop=d.get("day_stop"), live=d.get("live")) if isinstance(d, dict) else {})
+        if new["live"]["on"] and not polylive.load(self.data_dir):
+            return web.json_response(dict(error="还没有保存 Polymarket 账户，不能开实盘"), status=400)
+        if new["live"]["on"] != self.thresh_cfg["live"]["on"]:
+            log.warning("实盘%s（每笔 %s U，24 小时亏损上限 %s U）", "开启" if new["live"]["on"] else "关闭", new["live"]["stake"], new["live"]["day_stop"])
+        self.thresh_cfg = new
         self._thresh_save()
         return web.json_response(dict(ok=True, cfg=self.thresh_cfg))
 
@@ -765,7 +796,9 @@ class App:
             return web.json_response(dict(error="格式不对"), status=400)
         if isinstance(d, dict) and d.get("remove"):
             polylive.remove(self.data_dir)
-            return web.json_response(dict(ok=True, account=polylive.public(None)))
+            self.thresh_cfg["live"]["on"] = False                  # 账户删了，实盘跟着关
+            self._thresh_save()
+            return web.json_response(dict(ok=True, account=polylive.public(None), cfg=self.thresh_cfg))
         acct, err = polylive.clean(d)
         if err:
             return web.json_response(dict(error=err), status=400)

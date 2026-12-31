@@ -978,15 +978,40 @@ def test_thresh():
     assert th.signal(b, rs + 2 * p.M, rs, L, 100, 101, th.TH[5]) is None, "每场一笔"
     # 整个循环：触发 → 买入 → 等官方 → 记账；三个周期互不影响
     c = th.clean_cfg(dict(on={"15": False, "5": 1}, stake=9999, day_stop=-3, key="x"))
-    assert c == dict(on={"5": True, "15": False, "60": True}, stake=500, day_stop=0) and th.clean_cfg("x")["stake"] == 50 and th.clean_cfg(dict(stake=True))["stake"] == 50
+    assert {k: c[k] for k in ("on", "stake", "day_stop")} == dict(on={"5": True, "15": False, "60": True}, stake=500, day_stop=0) and th.clean_cfg("x")["stake"] == 50 and th.clean_cfg(dict(stake=True))["stake"] == 50
     b2 = p.new_book(th.START)
     assert th.enter(b2, rs + p.M, rs, L, "up", 100, 100.09, mk, 10) is None and b2["open"]["stake"] == 10 and b2["cash"] == 1990
     b2["trades"] = [dict(pnl=-50, settled=rs), dict(pnl=20, settled=rs), dict(pnl=-500, settled=rs - 90_000_000)]
     assert th.lost_24h(b2, rs + p.M) == 30
+    # 真实手续费：份数 × 费率 × 价格 × (1 − 价格)。0.80 的票、50 U、费率 0.05 → 手续费 0.5 U（官方表：100 份 0.80 收 0.80）
+    b3 = p.new_book(th.START)
+    assert th.enter(b3, rs + p.M, rs, L, "up", 100, 100.09, dict(up=(0.8, 1e6), slug="x"), 50, 0.05) is None
+    assert abs(b3["open"]["fee"] - 0.5) < 1e-9 and abs(b3["open"]["shares"] - 61.875) < 1e-6
+    # 实盘设置：默认关、金额和亏损上限有范围
+    lv = th.clean_cfg({})["live"]
+    assert lv == dict(on=False, periods={"5": False, "15": False, "60": False}, stake=5, day_stop=10)
+    lv = th.clean_cfg(dict(live=dict(on="yes", stake=9999, day_stop=0, periods={"5": True})))["live"]
+    assert lv["on"] is False and lv["stake"] == 50 and lv["day_stop"] == 1 and lv["periods"] == {"5": True, "15": False, "60": False}, "on 必须是 true 才算开"
+    lv = th.clean_cfg(dict(live=dict(on=True, stake=2, day_stop=3, periods={"5": True})))["live"]
+    lb = p.new_book(0.0)
+    assert th.live_ready(lb, rs, rs, lv, 5) is None and th.live_ready(lb, rs, rs, lv, 15) == "" and th.live_ready(lb, rs, rs, dict(lv, on=False), 5) == ""
+    lb["trades"] = [dict(pnl=-3, settled=rs)]
+    assert th.live_ready(lb, rs + 1, rs, lv, 5) == "24 小时亏损到上限"
+    lb["trades"] = []
+    th.live_open(lb, rs + p.M, rs, L, "up", 100, 100.09, "slug", dict(spent=2.0, shares=2.35, price=0.8511, order_id="o1"))
+    assert lb["open"]["stake"] == 2.0 and lb["open"]["shares"] == 2.35 and th.live_ready(lb, rs + 2 * p.M, rs, lv, 5) == "", "每场一笔"
     s = types.SimpleNamespace(thresh={m: dict(book=p.new_book(th.START), snaps=[], errors={}, skips={}, now=None) for m in th.TH},
                               thresh_cfg=th.clean_cfg(dict(stake=20)))
     for n in ("_predict_official", "_thresh_step"):
         setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
+    import polylive
+    s.data_dir, orders, fills = None, [], [dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1")]
+    keep_live = polylive.load, polylive.buy
+    polylive.load = lambda d: dict(key="0x" + "ab" * 32, sig=0, funder="")
+    def fake_buy(acct, slug, side, amount, max_price):
+        orders.append((slug, side, amount, max_price))
+        return fills.pop(0) if fills else dict(ok=False, error="这个价格买不到（没有全部成交，已取消）")
+    polylive.buy = fake_buy
     clock, official, px = [0], {}, [100.0]
     keep, keep_time = {n: getattr(p, n) for n in ("fetch_1m_recent", "event", "market")}, appmod.time
     p.fetch_1m_recent = lambda: [(t, 100.0, 100.0 if t < clock[0] // p.M * p.M else px[0]) for t in range(clock[0] // p.M * p.M - 299 * p.M, clock[0] + 1, p.M)]
@@ -1022,15 +1047,31 @@ def test_thresh():
         await step(16); assert not B[5]["open"] and "24 小时亏损到上限" in s.thresh[5]["skips"].values()
         s.thresh_cfg = th.clean_cfg(dict(stake=20, day_stop=25))
         await step(21); assert B[5]["open"] and B[5]["open"]["stake"] == 20, "没到上限照常买"
+        assert orders == [], "实盘没开，一笔真单都不能发"
+        # 开实盘（只开 5 分钟，每笔 3 U）：模拟买一笔，实盘跟一笔
+        s.thresh_cfg = th.clean_cfg(dict(stake=20, live=dict(on=True, stake=3, day_stop=5, periods={"5": True})))
+        official[(rs + 20 * p.M, 5)] = "涨"
+        await step(26); await step(27)
+        LB = s.thresh[5]["rev"]
+        assert orders == [("x", "up", 3.0, 0.91)], orders                   # 最高价 = 看到的卖价 0.90 + 0.01
+        assert LB["open"]["stake"] == 3.0 and LB["open"]["shares"] == 3.3 and not s.thresh[15].get("rev", {}).get("open"), "15 分钟没开实盘"
+        await step(27.5); assert len(orders) == 1, "同一场不重复下单"
+        official[(rs + 25 * p.M, 5)] = "涨"
+        await step(31); await step(32)
+        assert len(orders) == 2 and not LB["open"] and s.thresh[5]["lskips"], "第二场没买到：记下原因，不留持仓"
+        t = LB["trades"][0]
+        assert t["src"] == "官方" and t["win"] and abs(t["pnl"] - 0.3) < 1e-9, "实盘按实际花的钱和到手的份数结算"
+        assert th.summary(LB)["n"] == 1 and abs(th.summary(LB)["breakeven"] - 0.909) < 1e-9
     try:
         asyncio.run(go())
     finally:
         appmod.time = keep_time
+        polylive.load, polylive.buy = keep_live
         for n, f in keep.items():
             setattr(p, n, f)
     d = th.summary(th.demo(5))
     assert d["n"] > 200 and 0.8 < d["wins"] / d["n"] < 0.97 and abs(d["wins"] / d["n"] - d["avg_price"]) < 0.06, d
-    print("ok  涨跌跟随：门槛、买不了的原因、每场一笔、三个周期各记各的、官方结算")
+    print("ok  涨跌跟随：门槛、每场一笔、官方结算、真实手续费、实盘（没开不下单、每场一笔、没买到不留持仓）")
 
 
 def test_polylive():
@@ -1059,22 +1100,42 @@ def test_polylive():
         assert stat.S_IMODE(os.stat(pl.path(d)).st_mode) == 0o600, "只有自己能读"
         assert pl.load(d) == a and K not in json.dumps(pl.public(pl.load(d))), "给页面看的内容里没有私钥"
         pl.remove(d); pl.remove(d); assert pl.load(d) is None
+    class R:                                                  # SDK 下单的回复
+        def __init__(self, **k): self.__dict__.update(k)
+    class Out:
+        def __init__(self, label, n): self.label, self.position_id, self.token_id = label, "P" + n, "T" + n
     class Fake:
-        def __init__(self, fail=None): self.fail = fail
-        def get_address(self): return "0xabc"
-        def create_or_derive_api_creds(self):
-            if self.fail: raise RuntimeError(f"403 blocked key={K} 0x{K}")
-            return "creds"
-        def set_api_creds(self, c): assert c == "creds"
-        def get_balance_allowance(self, params): return dict(balance="12345678")
-    try:
-        import py_clob_client  # noqa: F401
-        r = pl.test(a, lambda: Fake()); assert r == dict(ok=True, address="0xabc", account=a["funder"], balance=12.35), r
-        r = pl.test(a, lambda: Fake(True)); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
-        print("ok  Polymarket 账户：网页可设置（没密码或没 https 会提醒）、私钥不外传、文件权限、测试连接（用假账户）")
-    except ImportError:
-        assert "requirements-live" in pl.test(a)["error"]
-        print("ok  Polymarket 账户：网页可设置（没密码或没 https 会提醒）、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
+        signer, wallet, wallet_type = "0xsigner", "0xwallet", "POLY_PROXY"
+        def __init__(self, reply=None, fail=None): self.reply, self.fail, self.sent = reply, fail, []
+        def close(self): pass
+        def get_balance_allowance(self, asset_type):
+            assert asset_type == "COLLATERAL"
+            return types.SimpleNamespace(balance=49_900_000)
+        def get_event(self, slug):
+            mk = types.SimpleNamespace(version="v2", outcomes=types.SimpleNamespace(yes=Out("Up", "1"), no=Out("Down", "2")))
+            return types.SimpleNamespace(markets=[mk])
+        def place_market_order(self, **k):
+            self.sent.append(k)
+            if self.fail: raise self.fail
+            return self.reply
+    def run(fake, side="down"):
+        pl.drop()
+        return pl.buy(a, "slug", side, 3, 0.91, make=lambda acct: fake)
+    pl.drop()
+    r = pl.test(a, make=lambda acct: Fake()); assert r == dict(ok=True, address="0xsigner", account="0xwallet", wallet_type="POLY_PROXY", balance=49.9), r
+    def boom(acct): raise RuntimeError(f"403 blocked key={K} 0x{K}")
+    pl.drop(); r = pl.test(a, make=boom); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
+    f = Fake(R(ok=True, status="matched", making_amount="3", taking_amount="3.3", order_id="o1"))
+    r = run(f); assert r == dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1"), r
+    assert f.sent == [dict(asset_id="P2", side="BUY", amount="3.00", max_price="0.91", order_type="FOK")], f.sent   # 买"跌"用 Down 那一边；全部成交否则取消
+    r = run(Fake(R(ok=False, code="fok_not_filled", message="x"))); assert not r["ok"] and "买不到" in r["error"] and not r.get("unsure")
+    r = run(Fake(R(ok=False, code="not_enough_balance", message="x"))); assert "余额不够" in r["error"]
+    r = run(Fake(R(ok=True, status="delayed", making_amount="0", taking_amount="0", order_id="o2"))); assert not r["ok"] and r["unsure"] and "o2" in r["error"], "没确认成交不能当成买到了"
+    class TransportError(Exception): pass
+    r = run(Fake(fail=TransportError(f"断了 {K}"))); assert not r["ok"] and r["unsure"] and K not in r["error"], "下单途中断线：不确定有没有成交"
+    pl.drop()
+    assert "requirements-live" in pl.NEED
+    print("ok  Polymarket 账户：私钥不外传、文件权限、测试连接、下单（方向、限价、没成交、没确认、断线）—— 用的是假账户")
 
 
 def test_dual1h():

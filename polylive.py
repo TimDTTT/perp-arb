@@ -1,17 +1,18 @@
 """
-Polymarket 账户连接（只做"保存账户"和"测试连接"，不下单）。
+Polymarket 账户：保存账户、测试连接、实盘下单（用官方 SDK polymarket-client）。
 
-私钥在网页上填写（建议给网站设访问密码 PERP_ARB_PASSWORD 并用 https）；
-存在 data/polymarket.account.json（权限 600，data/ 不进 git），任何接口都不会把它发回页面。
-测试连接需要官方组件：pip install -r requirements-live.txt
+私钥在网页上填写后存在 data/polymarket.account.json（权限 600，data/ 不进 git），任何接口都不会把它发回页面。
+需要官方组件：pip install -r requirements-live.txt
+下单方式：只发"全部成交否则取消"的市价买单，并带最高价格限制；不挂单、不卖出、不转账。
 """
 import json
 import os
 import re
+import threading
 
-HOST, CHAIN = "https://clob.polymarket.com", 137
-SIG = {0: "直接用钱包（MetaMask 等私钥，资金就在这个钱包里）", 1: "邮箱 / Google 登录的账户", 2: "浏览器钱包登录的账户"}
+SIG = {0: "直接用钱包（资金就在这个钱包里）", 1: "邮箱 / Google 登录的账户", 2: "浏览器钱包登录的账户"}
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]", "::1")
+NEED = "缺少官方组件。请在程序目录运行：pip install -r requirements-live.txt，然后重启程序"
 
 
 def is_local(req):
@@ -29,7 +30,7 @@ def can_set(req, has_password):
     if is_local(req):
         return True, ""
     https = req.headers.get("X-Forwarded-Proto", getattr(req, "scheme", "")) == "https"
-    warn = [] if has_password else ["网站没有设访问密码：知道网址的人都能替换或删除这里的账户。"]
+    warn = [] if has_password else ["网站没有设访问密码：知道网址的人都能替换或删除这里的账户，也能开关实盘。"]
     warn += [] if https else ["现在不是 https 加密连接，私钥在传输途中可能被看到。"]
     return True, "".join(warn)
 
@@ -67,6 +68,7 @@ def save(data_dir, acct):
         json.dump(acct, f)
     os.chmod(p + ".tmp", 0o600)
     os.replace(p + ".tmp", p)
+    drop()
 
 
 def load(data_dir):
@@ -78,6 +80,7 @@ def load(data_dir):
 
 
 def remove(data_dir):
+    drop()
     try:
         os.remove(path(data_dir))
     except FileNotFoundError:
@@ -97,23 +100,86 @@ def _scrub(text, acct):
     return str(text).replace(k, "〈私钥〉").replace(k[2:], "〈私钥〉")[:400]
 
 
-def test(acct, make_client=None):
-    """用保存的账户登录一次并读余额。不下单、不转账。返回 dict(ok, address, balance, error)。"""
+# ---------------------------------------------------------------- 连接（同一个账户只登录一次，之后复用）
+_lock, _cache = threading.Lock(), dict(key=None, client=None)
+
+
+def _make(acct):
+    from eth_account import Account
+    from polymarket import SecureClient
+    # 一定要给出账户地址：不给的话 SDK 会按"新建一个 Deposit Wallet"处理
+    wallet = acct["funder"] or Account.from_key(acct["key"]).address
+    return SecureClient.create(private_key=acct["key"], wallet=wallet)
+
+
+def drop():
+    """账户换了或删了：断开旧连接。"""
+    with _lock:
+        c, _cache["client"], _cache["key"] = _cache["client"], None, None
     try:
-        if make_client is None:
-            from py_clob_client.client import ClobClient
-            make_client = lambda: ClobClient(HOST, chain_id=CHAIN, key=acct["key"], signature_type=acct["sig"], funder=acct["funder"] or None)
-        from py_clob_client.clob_types import AssetType, BalanceAllowanceParams
+        c and c.close()
+    except Exception:
+        pass
+
+
+def _client(acct, make):
+    k = (acct["key"], acct["funder"])
+    if _cache["client"] is None or _cache["key"] != k:
+        _cache["client"], _cache["key"] = (make or _make)(acct), k
+    return _cache["client"]
+
+
+def balance(c):
+    return round(float(c.get_balance_allowance(asset_type="COLLATERAL").balance) / 1e6, 2)
+
+
+def test(acct, make=None):
+    """登录一次并读余额。不下单、不转账。返回 dict(ok, address, account, wallet_type, balance, error)。"""
+    step = "登录 Polymarket"
+    try:
+        with _lock:
+            c = _client(acct, make)
+            step = "读取余额"
+            return dict(ok=True, address=str(c.signer), account=str(c.wallet), wallet_type=str(c.wallet_type), balance=balance(c))
     except ImportError:
-        return dict(ok=False, error="缺少官方组件。请在程序目录运行：pip install -r requirements-live.txt，然后重启程序")
-    step = "读取钱包地址"
-    try:
-        c = make_client()
-        address = c.get_address()
-        step = "登录 Polymarket"
-        c.set_api_creds(c.create_or_derive_api_creds())
-        step = "读取余额"
-        r = c.get_balance_allowance(BalanceAllowanceParams(asset_type=AssetType.COLLATERAL, signature_type=acct["sig"]))
-        return dict(ok=True, address=address, account=acct["funder"] or address, balance=round(float(r.get("balance", 0)) / 1e6, 2))
+        return dict(ok=False, error=NEED)
     except Exception as ex:
+        drop()
         return dict(ok=False, step=step, error="在「" + step + "」这一步失败：" + _scrub(f"{type(ex).__name__}: {ex}", acct))
+
+
+def buy(acct, slug, side, amount, max_price, make=None):
+    """
+    实盘买入：在 slug 这一场买 side（"up"/"down"），花 amount 美元，成交价不超过 max_price。
+    全部成交否则取消。返回 dict(ok=True, spent, shares, price, order_id) 或 dict(ok=False, error)。
+    """
+    step = "登录 Polymarket"
+    try:
+        with _lock:
+            c = _client(acct, make)
+            step = "查找这一场"
+            m = c.get_event(slug=slug).markets[0]
+            want = "up" if side == "up" else "down"
+            o = next((x for x in (m.outcomes.yes, m.outcomes.no) if str(x.label).strip().lower() == want), None)
+            if o is None:
+                return dict(ok=False, error="这一场里找不到“" + ("涨" if side == "up" else "跌") + "”这一边")
+            asset = o.position_id if getattr(m, "version", None) == "v2" else o.token_id
+            step = "下单"
+            r = c.place_market_order(asset_id=asset, side="BUY", amount=f"{amount:.2f}", max_price=f"{max_price:.2f}", order_type="FOK")
+        if not r.ok:
+            why = {"fok_not_filled": "这个价格买不到（没有全部成交，已取消）", "not_enough_balance": "账户余额不够",
+                   "market_not_ready": "这一场还不能下单"}.get(r.code, r.code)
+            return dict(ok=False, error=f"{why}：{_scrub(r.message, acct)}" if r.message and why == r.code else why)
+        spent, shares = float(r.making_amount), float(r.taking_amount)
+        if r.status != "matched" or spent <= 0 or shares <= 0:
+            return dict(ok=False, unsure=True, order_id=str(r.order_id),
+                        error=f"订单已提交但没有立刻确认成交（状态 {r.status}）。请到 Polymarket 网站核对这一笔，订单号 {r.order_id}")
+        return dict(ok=True, spent=round(spent, 4), shares=round(shares, 4), price=round(spent / shares, 4), order_id=str(r.order_id))
+    except ImportError:
+        return dict(ok=False, error=NEED)
+    except Exception as ex:
+        name = type(ex).__name__
+        if name == "InsufficientLiquidityError":
+            return dict(ok=False, error="这个价格买不到（盘口的量不够）")
+        return dict(ok=False, step=step, unsure=step == "下单" and name in ("TransportError", "TimeoutError", "ConnectionLostError"),
+                    error="在「" + step + "」这一步失败：" + _scrub(f"{name}: {ex}", acct))

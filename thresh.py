@@ -10,7 +10,9 @@
 import predict15 as p
 
 TH = {5: 0.00083, 15: 0.00140, 60: 0.00282}
-STAKE, FEE_PCT, START = 50.0, 1.5, 2000.0
+STAKE, FEE_PCT, START = 50.0, 1.5, 2000.0     # FEE_PCT：早期按 1.5% 估算，只在算旧记录的保本线时用
+FEE_RATE = {5: 0.05, 15: 0.05, 60: 0.01}        # Polymarket 官方费率：手续费 = 份数 × 费率 × 价格 × (1 − 价格)
+LIVE_STAKE, LIVE_STOP = 5.0, 10.0
 
 
 def signal(b, now, rs, L, p_start, p_now, th):
@@ -26,8 +28,13 @@ def clean_cfg(d):
     d = d if isinstance(d, dict) else {}
     on = d.get("on") if isinstance(d.get("on"), dict) else {}
     num = lambda v, lo, hi, dv: min(hi, max(lo, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else dv
+    lv = d.get("live") if isinstance(d.get("live"), dict) else {}
+    lon = lv.get("periods") if isinstance(lv.get("periods"), dict) else {}
     return dict(on={str(m): bool(on.get(str(m), True)) for m in TH}, stake=round(num(d.get("stake"), 1, 500, STAKE), 2),
-                day_stop=round(num(d.get("day_stop"), 0, 100000, 0), 2))
+                day_stop=round(num(d.get("day_stop"), 0, 100000, 0), 2),
+                # 实盘：默认关；每笔 1～50 U；24 小时亏损上限必须有（1～1000 U）
+                live=dict(on=lv.get("on") is True, periods={str(m): bool(lon.get(str(m), False)) for m in TH},
+                          stake=round(num(lv.get("stake"), 1, 50, LIVE_STAKE), 2), day_stop=round(num(lv.get("day_stop"), 1, 1000, LIVE_STOP), 2)))
 
 
 def lost_24h(b, now):
@@ -35,11 +42,34 @@ def lost_24h(b, now):
     return max(0.0, -sum(t["pnl"] for t in b["trades"] if t.get("settled", 0) > now - 86_400_000))
 
 
-def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE):
+def live_ready(lb, now, rs, lv, mins):
+    """这一场实盘该不该买：None 表示可以，否则是不买的原因（"" = 没开，不用记）。"""
+    if not lv["on"] or not lv["periods"][str(mins)]:
+        return ""
+    if lb["open"] or lb["last_round"] == rs:
+        return ""
+    if lost_24h(lb, now) >= lv["day_stop"]:
+        return "24 小时亏损到上限"
+    return None
+
+
+def live_open(lb, now, rs, L, side, p_start, p_now, slug, fill):
+    """实盘成交后记账：stake 是实际花掉的钱（含手续费），shares 是实际到手的份数。"""
+    lb["open"] = dict(round=rs, t=now, side=side, price=fill["price"], shares=fill["shares"], stake=fill["spent"], fee=0.0,
+                      p_model=fill["price"], edge=0.0, p_start=p_start, p_entry=p_now, bg_start=p_start, px="bitget", slug=slug,
+                      order_id=fill.get("order_id"), move=round((p_now / p_start - 1) * 100, 4), k=round((now - rs) / p.M, 1),
+                      left=round((rs + L - now) / p.M, 1))
+    lb["last_round"] = rs
+    if lb["start_t"] is None:
+        lb["start_t"] = now
+
+
+def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE, fee_rate=None):
     """按卖一价买入。买不了就返回原因，买了返回 None。"""
     price, size = mkt[side]
     stake = min(stake, b["cash"])
-    fee = stake * FEE_PCT / 100
+    # 手续费占投入的比例 = 费率 × (1 − 价格)；没给费率时按早期的 1.5% 估算
+    fee = stake * (fee_rate * (1 - price) if fee_rate is not None else FEE_PCT / 100)
     if stake <= 0:
         return "模拟资金用完了"
     if not 0.02 <= price <= 0.98:
@@ -62,11 +92,12 @@ def summary(b):
     for t in ts:
         cum += t["pnl"]; curve.append([t["settled"], round(cum, 2)])
     avg = sum(t["price"] for t in ts) / n if n else None
+    cost = sum(t["stake"] / t["shares"] for t in ts) / n if n else None      # 每份实际花了多少钱（含手续费）= 保本需要的胜率
     return dict(n=n, wins=sum(t["win"] for t in ts), pnl=round(cum, 2), avg_price=round(avg, 3) if n else None,
-                breakeven=round(avg / (1 - FEE_PCT / 100), 3) if n else None, curve=curve[-3000:],
+                breakeven=round(cost, 3) if n else None, curve=curve[-3000:],
                 waiting=len(b.get("waiting", [])) + bool(b["open"]),
                 trades=[dict(round=t["round"], k=t["k"], move=t["move"], side=t["side"], price=t["price"], result=t["result"],
-                             win=t["win"], pnl=t["pnl"]) for t in ts[-40:][::-1]])
+                             win=t["win"], pnl=t["pnl"], stake=t["stake"]) for t in ts[-40:][::-1]])
 
 
 def demo(mins, seed=4):

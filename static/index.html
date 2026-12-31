@@ -304,8 +304,16 @@
           <input type="number" id="thStop" min="0" step="10" style="width:130px">
           <div class="muted" style="margin-top:6px;font-size:12px">每个周期分开算。亏到这个数，这个周期就停止买入，等 24 小时内的亏损降下来再继续。</div></div>
         <div><div class="muted" style="margin-bottom:8px">下单方式</div>
-          <label style="display:block;margin:5px 0"><input type="radio" name="thMode" checked> 模拟（现在用的）</label>
-          <label style="display:block;margin:5px 0;opacity:.55"><input type="radio" name="thMode" disabled> 实盘 · Polymarket <span class="pill bad">未接通</span></label>
+          <label style="display:block;margin:5px 0"><input type="radio" name="thMode" id="thModeSim" checked> 只模拟</label>
+          <label style="display:block;margin:5px 0"><input type="radio" name="thMode" id="thModeLive"> 模拟 + 实盘 · Polymarket <span class="pill bad" id="thLivePill"></span></label>
+          <div id="thLiveSet" style="margin:8px 0 4px;padding:10px 12px;border:1px solid var(--axis);border-radius:8px;font-size:12.5px">
+            <div class="muted">实盘交易哪些周期</div>
+            <label style="margin-right:12px"><input type="checkbox" id="thL5"> 5 分钟</label><label style="margin-right:12px"><input type="checkbox" id="thL15"> 15 分钟</label><label><input type="checkbox" id="thL60"> 1 小时</label>
+            <div style="display:flex;gap:14px;margin-top:8px">
+              <div><div class="muted">实盘每笔（U，1～50）</div><input type="number" id="thLStake" min="1" max="50" step="1" style="width:110px"></div>
+              <div><div class="muted">实盘 24 小时亏损上限（U）</div><input type="number" id="thLStop" min="1" max="1000" step="1" style="width:110px"></div>
+            </div>
+          </div>
           <div style="margin-top:10px;padding:10px 12px;border:1px dashed var(--axis);border-radius:8px;font-size:12.5px;line-height:1.8;color:var(--ink-2)">
             <div id="thAcct"></div>
             <div id="thAcctForm" style="display:none;margin-top:8px">
@@ -323,17 +331,23 @@
       </div>
       <div style="margin-top:16px"><button class="btn primary" id="thSave">保存</button> <span class="msg" id="thMsg"></span></div>
     </div>
+    <div class="verdict" id="thLiveBar" style="display:none;margin:0 0 14px;border-color:rgba(245,184,61,.5)"></div>
     <div class="verdict" id="thV" style="margin:0 0 14px"></div>
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
     <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
       <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span></div><div id="thCurve"></div></div>
-    <div class="card tablebox"><h2 style="padding:12px 14px 0">交易记录<span class="s">三个周期合在一起，最近 60 笔</span></h2><table>
+    <div class="card tablebox" id="thLiveBox" style="display:none"><h2 style="padding:12px 14px 0">实盘记录<span class="s">真实成交，按实际花的钱和到手的份数算</span></h2><table>
+      <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>花了<span class="s">U</span></th><th>成交价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
+      <tbody id="thLiveTr"></tbody></table></div>
+    <div class="card tablebox"><h2 style="padding:12px 14px 0">模拟记录<span class="s">三个周期合在一起，最近 60 笔</span></h2><table>
       <thead><tr><th>场次</th><th class="l">周期</th><th>第几分钟买的</th><th>当时涨跌</th><th class="l">买</th><th>票价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
       <tbody id="thTr"></tbody></table></div>
     <div class="card panel" style="color:var(--ink-2);font-size:12.5px;line-height:1.8">
       <b style="color:var(--ink);font-weight:500">门槛：</b>5 分钟 0.083%，15 分钟 0.140%，1 小时 0.282%，都是这种周期平时的平均涨跌幅（币安 BTC 三个月实测）。开跑前定死，不调。
       <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
-      <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。Gate 的事件合约没有公开数据接口，读不到；两边玩法和判输赢的方式相同，但票价可能略有不同。价格用 Bitget BTCUSDT。手续费按 1.5% 估算。
+      <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
+      <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
+      <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要到 Polymarket 网站上点"Claim"领取后才回到余额里。
     </div>
   </section>
 
@@ -1273,7 +1287,10 @@ async function refreshTh(force) {
 }
 function fillThCfg() {
   const c = TH.cfg; for (const m of [5, 15, 60]) $("thOn" + m).checked = c.on[m];
-  $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note; renderAcct();
+  $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note;
+  const lv = c.live; for (const m of [5, 15, 60]) $("thL" + m).checked = lv.periods[m];
+  $("thLStake").value = lv.stake; $("thLStop").value = lv.day_stop; $("thModeLive").checked = lv.on; $("thModeSim").checked = !lv.on;
+  renderAcct();
 }
 let thEdit = false;
 function renderAcct() {
@@ -1283,6 +1300,7 @@ function renderAcct() {
   $("thAcctForm").style.display = L.local && (!a.saved || thEdit) ? "block" : "none";
   $("thTest").style.display = L.local && a.saved ? "" : "none"; $("thKeyDel").style.display = L.local && a.saved ? "" : "none";
   $("thFunderBox").style.display = $("thSig").value === "0" ? "none" : "block";
+  $("thModeLive").disabled = !a.saved; $("thLivePill").textContent = a.saved ? "" : "先保存账户"; $("thLivePill").style.display = a.saved ? "none" : "";
 }
 $("thSig").onchange = renderAcct;
 const livePost = (p, b) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
@@ -1295,14 +1313,14 @@ $("thKeySave").onclick = async () => {
 };
 $("thKeyDel").onclick = async () => {
   if (!confirm("删除保存在这台电脑上的账户信息？")) return;
-  try { const r = await livePost("/api/live/account", { remove: true }); TH.live.account = r.account; renderAcct(); $("thTestMsg").textContent = "已删除。"; }
+  try { const r = await livePost("/api/live/account", { remove: true }); TH.live.account = r.account; TH.cfg = r.cfg; fillThCfg(); renderTh(); $("thTestMsg").textContent = "已删除。"; }
   catch (e) { $("thTestMsg").innerHTML = '<span class="neg">' + esc(e.message) + '</span>'; }
 };
 $("thTest").onclick = async () => {
   $("thTest").disabled = true; $("thTestMsg").textContent = "正在连接…";
   try {
     const r = await livePost("/api/live/test", {});
-    $("thTestMsg").innerHTML = r.ok ? `<span class="pos">✓ 连接成功</span><br>钱包地址：<span style="font-family:var(--mono)">${esc(r.address)}</span><br>可用余额：<b style="color:var(--ink)">${fmt(r.balance, 2)} USDC</b>`
+    $("thTestMsg").innerHTML = r.ok ? `<span class="pos">✓ 连接成功</span><br>账户地址：<span style="font-family:var(--mono)">${esc(r.account)}</span><br>账户类型：${esc(r.wallet_type)}<br>可用余额：<b style="color:var(--ink)">${fmt(r.balance, 2)} USDC</b>`
       : `<span class="neg">✗ 连接失败</span><br>${esc(r.error)}`;
   } catch (e) { $("thTestMsg").innerHTML = '<span class="neg">✗ ' + esc(e.message) + '</span>'; }
   $("thTest").disabled = false;
@@ -1312,18 +1330,39 @@ $("thSave").onclick = async () => {
   const stake = +$("thStake").value, stop = +$("thStop").value;
   if (!(stake >= 1 && stake <= 500)) { $("thMsg").innerHTML = '<span class="neg">每笔金额要在 1 到 500 之间</span>'; return; }
   if (!(stop >= 0)) { $("thMsg").innerHTML = '<span class="neg">亏损上限不能是负数</span>'; return; }
+  const lon = $("thModeLive").checked, ls = +$("thLStake").value, lstop = +$("thLStop").value, lp = { 5: $("thL5").checked, 15: $("thL15").checked, 60: $("thL60").checked };
+  if (lon) {
+    if (!(ls >= 1 && ls <= 50)) { $("thMsg").innerHTML = '<span class="neg">实盘每笔金额要在 1 到 50 之间</span>'; return; }
+    if (!(lstop >= 1)) { $("thMsg").innerHTML = '<span class="neg">实盘必须设 24 小时亏损上限（至少 1 U）</span>'; return; }
+    if (!lp[5] && !lp[15] && !lp[60]) { $("thMsg").innerHTML = '<span class="neg">实盘至少要勾一个周期</span>'; return; }
+    const names = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => lp[m]).map(x => x[1]).join("、");
+    if (!TH.cfg.live.on && !confirm(`确定开启实盘？\n\n周期：${names}\n每笔：${ls} U（真钱）\n24 小时亏到 ${lstop} U 自动停\n\n开启后，每次出信号都会用账户里的钱真的买入。`)) return;
+  }
   try {
     const r = await api("/api/thresh/config", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ on: { 5: $("thOn5").checked, 15: $("thOn15").checked, 60: $("thOn60").checked }, stake, day_stop: stop }) });
+      body: JSON.stringify({ on: { 5: $("thOn5").checked, 15: $("thOn15").checked, 60: $("thOn60").checked }, stake, day_stop: stop,
+        live: { on: lon, periods: lp, stake: ls, day_stop: lstop } }) });
     TH.cfg = r.cfg; fillThCfg(); renderTh(); $("thMsg").innerHTML = '<span class="pos">✓ 已保存</span>';
   } catch (e) { $("thMsg").innerHTML = '<span class="neg">没保存上：' + esc(e.message) + '</span>'; }
 };
+async function stopLive() {
+  try {
+    const c = TH.cfg, r = await api("/api/thresh/config", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: c.on, stake: c.stake, day_stop: c.day_stop, live: Object.assign({}, c.live, { on: false }) }) });
+    TH.cfg = r.cfg; fillThCfg(); renderTh();
+  } catch (e) { alert("没停成：" + e.message + "\n请再点一次，或直接停掉程序。"); }
+}
 function renderTh() {
   if (!TH) return;
   const cf = TH.cfg, offs = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => !cf.on[m]).map(x => x[1]);
   $("thSub").innerHTML = `一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 <b style="color:var(--ink)">${fmt(cf.stake, cf.stake % 1 ? 2 : 0)} U</b>，按官方结果记账。` +
-    `<b style="color:var(--ink)">只模拟，不下单。</b>` + (cf.day_stop ? ` 24 小时亏损上限 ${fmt(cf.day_stop, 0)} U。` : "") + (offs.length ? ` <span class="neg">已关闭：${offs.join("、")}。</span>` : "");
-  const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books;
+    (cf.live.on ? "" : `<b style="color:var(--ink)">只模拟，不下单。</b>`) + (cf.day_stop ? ` 24 小时亏损上限 ${fmt(cf.day_stop, 0)} U。` : "") + (offs.length ? ` <span class="neg">已关闭：${offs.join("、")}。</span>` : "");
+  const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books, LV = cf.live;
+  const ln = P.reduce((a, [m]) => a + B[m].live.n, 0), lpnl = P.reduce((a, [m]) => a + B[m].live.pnl, 0), lwait = P.reduce((a, [m]) => a + B[m].live.waiting, 0);
+  $("thLiveBar").style.display = LV.on || ln || lwait ? "block" : "none";
+  $("thLiveBar").innerHTML = (LV.on ? `<b style="color:#f5b83d">● 实盘开着</b>：${P.filter(([m]) => LV.periods[m]).map(x => x[1]).join("、")}，每笔 <b>${fmt(LV.stake, LV.stake % 1 ? 2 : 0)} U</b> 真钱，24 小时亏到 ${fmt(LV.day_stop, 0)} U 自动停。 <button class="btn danger" onclick="stopLive()" style="margin-left:8px">立即停止实盘</button>`
+      : `<b>实盘已关闭</b>，现在只模拟。`) +
+    `<br>实盘累计：<b>${ln}</b> 笔，<b class="${cls(lpnl)}">${fmt(lpnl, 2, true)} U</b>` + (lwait ? `，${lwait} 笔在等结果` : "") + `。已经买入的会拿到这一场结束。`;
   const sd = s => `<b class="${s === "up" ? "pos" : "neg"}">${s === "up" ? "涨" : "跌"}</b>`;
   $("thCards").innerHTML = P.map(([m, name, color]) => {
     const d = B[m], win = d.n ? d.wins / d.n : null, sk = Object.entries(d.skips || {}).map(([k, v]) => `${k} ${v} 场`).join("，");
@@ -1331,7 +1370,11 @@ function renderTh() {
     return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? `涨跌超过 ${d.th}% 就跟` : "已关闭，不再买入"}</span></h2>
       <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
       <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
-        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${sk ? `<br><span class="muted">触发了但没买：${esc(sk)}</span>` : ""}${err ? `<br><span class="neg">${esc(err)}</span>` : ""}</div></div>`;
+        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const l = d.live; if (!(LV.on && LV.periods[m]) && !l.n && !l.waiting && !l.skipped) return "";
+          return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#f5b83d">实盘</b>${LV.on && LV.periods[m] ? "" : "（已关）"}：` +
+            (l.n ? `${l.n} 笔，赢 ${l.wins} 笔，<b class="${cls(l.pnl)}">${fmt(l.pnl, 2, true)} U</b>` : "还没有结算的") + (l.waiting ? `，${l.waiting} 笔在等结果` : "") +
+            (l.lost_24h >= LV.day_stop ? `<br><span class="neg">24 小时已亏 ${fmt(l.lost_24h, 2)} U，到上限，暂停买入</span>` : "") +
+            (l.last_skip ? `<br><span class="muted">最近一次没买成（${dtm(l.last_skip_round)}）：${esc(l.last_skip)}</span>` : "") + `</div>`; })()}${sk ? `<br><span class="muted">触发了但没买：${esc(sk)}</span>` : ""}${err ? `<br><span class="neg">${esc(err)}</span>` : ""}</div></div>`;
   }).join("");
   const tot = P.reduce((a, [m]) => a + B[m].n, 0), pnl = P.reduce((a, [m]) => a + B[m].pnl, 0);
   $("thV").innerHTML = !tot ? "刚开始，还没有结算的交易。5 分钟的最快，几个小时就会有数据。"
@@ -1340,6 +1383,10 @@ function renderTh() {
   tsLines($("thCurve"), P.map(([m, name, color]) => ({ name, color, pts: B[m].curve.length ? [[B[m].curve[0][0] - m * 60000, 0], ...B[m].curve] : [] })),
     { zero: true, height: 260, yfmt: v => fmt(v, 0, true), empty: "还没有结算的交易" });
   const rows = P.flatMap(([m, name, color]) => B[m].trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
+  const lrows = P.flatMap(([m, name, color]) => B[m].live.trades.map(t => [t, name, color])).sort((a, b) => b[0].round - a[0].round).slice(0, 60);
+  $("thLiveBox").style.display = lrows.length ? "block" : "none";
+  $("thLiveTr").innerHTML = lrows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td class="l">${sd(t.side)}</td><td>${fmt(t.stake, 2)}</td><td>${fmt(t.price, 3)}</td>
+      <td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td><td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("");
   $("thTr").innerHTML = rows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td>${fmt(t.k, 1)}</td><td class="${cls(t.move)}">${fmt(t.move, 3, true)}%</td>
       <td class="l">${sd(t.side)}</td><td>${fmt(t.price, 2)}</td><td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
       <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="8" class="empty">还没有结算的交易</td></tr>`;
