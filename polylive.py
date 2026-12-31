@@ -1,7 +1,7 @@
 """
 Polymarket 账户连接（只做"保存账户"和"测试连接"，不下单）。
 
-私钥只能在运行程序的这台电脑上、用 http://127.0.0.1 打开的页面里填写；
+私钥可以在本机（http://127.0.0.1）填写，也可以在设了访问密码（PERP_ARB_PASSWORD）的网页上填写；
 存在 data/polymarket.account.json（权限 600，data/ 不进 git），任何接口都不会把它发回页面。
 测试连接需要官方组件：pip install -r requirements-live.txt
 """
@@ -22,6 +22,16 @@ def is_local(req):
         return False
     host = req.headers.get("Host", "")
     return (host.rsplit(":", 1)[0] if not host.endswith("]") else host) in LOCAL_HOSTS
+
+
+def can_set(req, has_password):
+    """能不能在这个页面上设置账户：本机直接打开，或者网站设了访问密码。返回 (行不行, 提醒)。"""
+    if is_local(req):
+        return True, ""
+    if not has_password:
+        return False, "这个网站没有设访问密码，任何知道网址的人都能打开。请先给程序设置 PERP_ARB_PASSWORD 再来配置账户。"
+    https = req.headers.get("X-Forwarded-Proto", getattr(req, "scheme", "")) == "https"
+    return True, "" if https else "现在不是 https 加密连接，私钥在传输途中可能被看到。建议用 https 的网址打开再填。"
 
 
 def clean(d):

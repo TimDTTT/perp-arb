@@ -1045,6 +1045,10 @@ def test_polylive():
     assert not pl.is_local(req("10.0.0.5")), "别的电脑"
     assert not pl.is_local(req(**{"X-Forwarded-For": "1.2.3.4"})) and not pl.is_local(req(**{"X-Real-IP": "1.2.3.4"})), "经过 nginx 转发"
     assert not pl.is_local(req(Host="548980.online")) and not pl.is_local(req(Host="192.168.1.5:8080")), "用域名或局域网地址打开"
+    far = req(Host="548980.online", **{"X-Forwarded-For": "1.2.3.4", "X-Forwarded-Proto": "https"})
+    assert pl.can_set(req(), False) == (True, "") and pl.can_set(far, True) == (True, ""), "本机，或有密码的 https 网页"
+    ok, warn = pl.can_set(far, False); assert not ok and "PERP_ARB_PASSWORD" in warn, "没设密码的网页不让填"
+    ok, warn = pl.can_set(req(Host="548980.online", **{"X-Forwarded-For": "1.2.3.4"}), True); assert ok and "https" in warn, "不是 https 要提醒"
     assert pl.clean(dict(key="0x" + K.upper(), sig=0, funder="乱填"))[0] == dict(key="0x" + K, sig=0, funder="")
     assert pl.clean(dict(key=K[:-1], sig=0))[0] is None and pl.clean(dict(key=K, sig=7))[0] is None and pl.clean("x")[0] is None
     assert pl.clean(dict(key=K, sig=1))[0] is None, "邮箱登录必须填账户地址"
@@ -1067,10 +1071,10 @@ def test_polylive():
         import py_clob_client  # noqa: F401
         r = pl.test(a, lambda: Fake()); assert r == dict(ok=True, address="0xabc", account=a["funder"], balance=12.35), r
         r = pl.test(a, lambda: Fake(True)); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
-        print("ok  Polymarket 账户：只能本机设置、私钥不外传、文件权限、测试连接（用假账户）")
+        print("ok  Polymarket 账户：本机或有密码的网页才能设置、私钥不外传、文件权限、测试连接（用假账户）")
     except ImportError:
         assert "requirements-live" in pl.test(a)["error"]
-        print("ok  Polymarket 账户：只能本机设置、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
+        print("ok  Polymarket 账户：本机或有密码的网页才能设置、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
 
 
 def test_dual1h():

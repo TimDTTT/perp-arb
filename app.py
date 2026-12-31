@@ -68,6 +68,7 @@ class App:
         self.thresh = {m: dict(book=predict15.new_book(thresh.START), snaps=[], errors={}, skips={}, now=None)
                        for m in thresh.TH}                                               # 涨跌跟随模拟盘：5 分钟 / 15 分钟 / 1 小时
         self.thresh_cfg = thresh.clean_cfg({})
+        self.has_password = bool(os.environ.get("PERP_ARB_PASSWORD", ""))
         self.dual = {k: dict(acc=dual1h.new_account(), price=None, light=None, error=None)
                      for k in dual1h.MARKETS}                                            # 双指标 1 小时模拟盘
         self.p60 = dict(book=predict15.new_book(self._p60_cfg()["start_cash"]), snaps=[], now=None,
@@ -738,7 +739,8 @@ class App:
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
             out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why)
-        live = dict(ready=False, local=polylive.is_local(req), account=polylive.public(polylive.load(self.data_dir)),
+        ok, warn = polylive.can_set(req, self.has_password)
+        live = dict(ready=False, local=ok, warn=warn, account=polylive.public(polylive.load(self.data_dir)),
                     note="实盘下单还没有接通：现在所有买入都是模拟的，不会动用任何账户里的钱。")
         return web.json_response(dict(books=out, cfg=self.thresh_cfg, live=live, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
 
@@ -753,9 +755,10 @@ class App:
         return web.json_response(dict(ok=True, cfg=self.thresh_cfg))
 
     async def api_live_account(self, req):
-        """保存 / 删除 Polymarket 账户。只接受这台电脑自己用 127.0.0.1 打开的页面；私钥不会被任何接口发回。"""
-        if not polylive.is_local(req):
-            return web.json_response(dict(error="只能在运行程序的这台电脑上，用 http://127.0.0.1 打开页面来设置"), status=403)
+        """保存 / 删除 Polymarket 账户。本机打开，或网站设了访问密码时才接受；私钥不会被任何接口发回。"""
+        ok, warn = polylive.can_set(req, self.has_password)
+        if not ok:
+            return web.json_response(dict(error=warn), status=403)
         try:
             d = await req.json()
         except ValueError:
@@ -771,8 +774,9 @@ class App:
 
     async def api_live_test(self, req):
         """测试连接：登录一次、读余额。不下单。"""
-        if not polylive.is_local(req):
-            return web.json_response(dict(error="只能在运行程序的这台电脑上，用 http://127.0.0.1 打开页面来测试"), status=403)
+        ok, warn = polylive.can_set(req, self.has_password)
+        if not ok:
+            return web.json_response(dict(error=warn), status=403)
         acct = polylive.load(self.data_dir)
         if not acct:
             return web.json_response(dict(error="还没有保存账户"), status=400)
