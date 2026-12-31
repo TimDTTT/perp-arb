@@ -755,7 +755,7 @@ class App:
         return web.json_response(dict(ok=True, cfg=self.thresh_cfg))
 
     async def api_live_account(self, req):
-        """保存 / 删除 Polymarket 账户。本机打开，或网站设了访问密码时才接受；私钥不会被任何接口发回。"""
+        """保存 / 删除 Polymarket 账户。私钥不会被任何接口发回。"""
         ok, warn = polylive.can_set(req, self.has_password)
         if not ok:
             return web.json_response(dict(error=warn), status=403)

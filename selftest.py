@@ -1071,10 +1071,10 @@ def test_polylive():
         import py_clob_client  # noqa: F401
         r = pl.test(a, lambda: Fake()); assert r == dict(ok=True, address="0xabc", account=a["funder"], balance=12.35), r
         r = pl.test(a, lambda: Fake(True)); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
-        print("ok  Polymarket 账户：本机或有密码的网页才能设置、私钥不外传、文件权限、测试连接（用假账户）")
+        print("ok  Polymarket 账户：网页可设置（没密码或没 https 会提醒）、私钥不外传、文件权限、测试连接（用假账户）")
     except ImportError:
         assert "requirements-live" in pl.test(a)["error"]
-        print("ok  Polymarket 账户：本机或有密码的网页才能设置、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
+        print("ok  Polymarket 账户：网页可设置（没密码或没 https 会提醒）、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
 
 
 def test_dual1h():
