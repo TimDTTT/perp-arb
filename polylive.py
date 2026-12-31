@@ -54,7 +54,14 @@ def clean(d):
         return None, "这种登录方式要填 Polymarket 账户地址：0x 开头、后面 40 位（在 Polymarket 个人资料页可以复制）"
     if not sig:
         funder = ""
-    return dict(key="0x" + key.lower(), sig=sig, funder=funder), None
+    # 自动领取赢的钱用的 Relayer API Key（可以不填；填就要两样都填）
+    rkey, raddr = str(d.get("relayer_key") or "").strip(), str(d.get("relayer_addr") or "").strip()
+    if rkey or raddr:
+        if not re.fullmatch(r"[\x21-\x7e]{8,200}", rkey):
+            return None, "Relayer API Key 格式不对（不能有空格）"
+        if not re.fullmatch(r"0x[0-9a-fA-F]{40}", raddr):
+            return None, "Relayer 的 Signer Address 格式不对：0x 开头、后面 40 位"
+    return dict(key="0x" + key.lower(), sig=sig, funder=funder, relayer_key=rkey, relayer_addr=raddr), None
 
 
 def path(data_dir):
@@ -91,13 +98,15 @@ def public(acct):
     """能给页面看的部分：永远不含私钥。"""
     if not acct:
         return dict(saved=False)
-    return dict(saved=True, sig=acct["sig"], sig_name=SIG[acct["sig"]], funder=acct["funder"])
+    return dict(saved=True, sig=acct["sig"], sig_name=SIG[acct["sig"]], funder=acct["funder"], auto_claim=bool(acct.get("relayer_key")))
 
 
 def _scrub(text, acct):
     """报错原文里万一带着私钥，去掉。"""
-    k = acct["key"]
-    return str(text).replace(k, "〈私钥〉").replace(k[2:], "〈私钥〉")[:400]
+    k, t = acct["key"], str(text)
+    if acct.get("relayer_key"):
+        t = t.replace(acct["relayer_key"], "〈Relayer Key〉")
+    return t.replace(k, "〈私钥〉").replace(k[2:], "〈私钥〉")[:400]
 
 
 # ---------------------------------------------------------------- 连接（同一个账户只登录一次，之后复用）
@@ -109,6 +118,9 @@ def _make(acct):
     from polymarket import SecureClient
     # 一定要给出账户地址：不给的话 SDK 会按"新建一个 Deposit Wallet"处理
     wallet = acct["funder"] or Account.from_key(acct["key"]).address
+    if acct.get("relayer_key"):
+        from polymarket import RelayerApiKey
+        return SecureClient.create(private_key=acct["key"], wallet=wallet, api_key=RelayerApiKey(key=acct["relayer_key"], address=acct["relayer_addr"]))
     return SecureClient.create(private_key=acct["key"], wallet=wallet)
 
 
@@ -123,7 +135,7 @@ def drop():
 
 
 def _client(acct, make):
-    k = (acct["key"], acct["funder"])
+    k = (acct["key"], acct["funder"], acct.get("relayer_key"))
     if _cache["client"] is None or _cache["key"] != k:
         _cache["client"], _cache["key"] = (make or _make)(acct), k
     return _cache["client"]
@@ -174,7 +186,7 @@ def buy(acct, slug, side, amount, max_price, make=None):
         if r.status != "matched" or spent <= 0 or shares <= 0:
             return dict(ok=False, unsure=True, order_id=str(r.order_id),
                         error=f"订单已提交但没有立刻确认成交（状态 {r.status}）。请到 Polymarket 网站核对这一笔，订单号 {r.order_id}")
-        return dict(ok=True, spent=round(spent, 4), shares=round(shares, 4), price=round(spent / shares, 4), order_id=str(r.order_id))
+        return dict(ok=True, spent=round(spent, 4), shares=round(shares, 4), price=round(spent / shares, 4), order_id=str(r.order_id), asset=str(asset))
     except ImportError:
         return dict(ok=False, error=NEED)
     except Exception as ex:
@@ -183,3 +195,21 @@ def buy(acct, slug, side, amount, max_price, make=None):
             return dict(ok=False, error="这个价格买不到（盘口的量不够）")
         return dict(ok=False, step=step, unsure=step == "下单" and name in ("TransportError", "TimeoutError", "ConnectionLostError"),
                     error="在「" + step + "」这一步失败：" + _scrub(f"{name}: {ex}", acct))
+
+
+def redeem(acct, asset, make=None):
+    """把一笔赢了的持仓领回余额（免 gas，需要 Relayer API Key）。返回 dict(ok) 或 dict(ok=False, error)。"""
+    if not acct.get("relayer_key"):
+        return dict(ok=False, error="没有填 Relayer API Key")
+    try:
+        with _lock:
+            c = _client(acct, make)
+            h = c.redeem_positions(position_id=asset)
+        out = h.wait()                                             # 等链上确认，可能要十几秒；这时不占着连接
+        return dict(ok=True, tx=str(getattr(out, "transaction_hash", "")))
+    except ImportError:
+        return dict(ok=False, error=NEED)
+    except Exception as ex:
+        if "no balance to redeem" in str(ex):
+            return dict(ok=True, tx="", note="已经领过了")
+        return dict(ok=False, error=_scrub(f"{type(ex).__name__}: {ex}", acct))

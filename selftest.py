@@ -1005,9 +1005,15 @@ def test_thresh():
     for n in ("_predict_official", "_thresh_step"):
         setattr(s, n, types.MethodType(getattr(appmod.App, n), s))
     import polylive
-    s.data_dir, orders, fills = None, [], [dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1")]
+    s.data_dir, orders, fills = None, [], [dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1", asset="P1")]
     keep_live = polylive.load, polylive.buy
-    polylive.load = lambda d: dict(key="0x" + "ab" * 32, sig=0, funder="")
+    acct_live = dict(key="0x" + "ab" * 32, sig=0, funder="", relayer_key="", relayer_addr="")
+    polylive.load = lambda d: acct_live
+    claims, keep_redeem = [], polylive.redeem
+    def fake_redeem(acct, asset):
+        claims.append(asset)
+        return dict(ok=len(claims) > 1, error="还没结算好")
+    polylive.redeem = fake_redeem
     def fake_buy(acct, slug, side, amount, max_price):
         orders.append((slug, side, amount, max_price))
         return fills.pop(0) if fills else dict(ok=False, error="这个价格买不到（没有全部成交，已取消）")
@@ -1062,11 +1068,18 @@ def test_thresh():
         t = LB["trades"][0]
         assert t["src"] == "官方" and t["win"] and abs(t["pnl"] - 0.3) < 1e-9, "实盘按实际花的钱和到手的份数结算"
         assert th.summary(LB)["n"] == 1 and abs(th.summary(LB)["breakeven"] - 0.909) < 1e-9
+        assert claims == [] and th.summary(LB)["unclaimed"] == 3.3, "没填 Relayer Key：不自动领，页面上提示没领"
+        acct_live["relayer_key"] = "rk-12345678"
+        await step(33); assert claims == ["P1"] and not t.get("claimed") and t["claim_err"] == "还没结算好"
+        await step(33.5); assert claims == ["P1"], "两分钟内不重复试"
+        await step(36); assert claims == ["P1", "P1"] and t["claimed"] and th.summary(LB)["unclaimed"] == 0, "第二次领到了"
+        await step(39); assert len(claims) == 2, "领过的不再领"
     try:
         asyncio.run(go())
     finally:
         appmod.time = keep_time
         polylive.load, polylive.buy = keep_live
+        polylive.redeem = keep_redeem
         for n, f in keep.items():
             setattr(p, n, f)
     d = th.summary(th.demo(5))
@@ -1090,7 +1103,10 @@ def test_polylive():
     assert pl.can_set(req(), False) == (True, "") and pl.can_set(far, True) == (True, ""), "本机，或有密码的 https 网页"
     ok, warn = pl.can_set(far, False); assert ok and "访问密码" in warn, "没设密码也能填，但要提醒"
     ok, warn = pl.can_set(req(Host="548980.online", **{"X-Forwarded-For": "1.2.3.4"}), True); assert ok and "https" in warn, "不是 https 要提醒"
-    assert pl.clean(dict(key="0x" + K.upper(), sig=0, funder="乱填"))[0] == dict(key="0x" + K, sig=0, funder="")
+    assert pl.clean(dict(key="0x" + K.upper(), sig=0, funder="乱填"))[0] == dict(key="0x" + K, sig=0, funder="", relayer_key="", relayer_addr="")
+    assert pl.clean(dict(key=K, sig=0, relayer_key="rk-12345678"))[0] is None, "Relayer 两样要一起填"
+    ar = pl.clean(dict(key=K, sig=0, relayer_key="rk-12345678", relayer_addr="0x" + "34" * 20))[0]
+    assert ar["relayer_key"] == "rk-12345678" and pl.public(ar)["auto_claim"] and "rk-12345678" not in json.dumps(pl.public(ar))
     assert pl.clean(dict(key=K[:-1], sig=0))[0] is None and pl.clean(dict(key=K, sig=7))[0] is None and pl.clean("x")[0] is None
     assert pl.clean(dict(key=K, sig=1))[0] is None, "邮箱登录必须填账户地址"
     a, err = pl.clean(dict(key=K, sig=1, funder="0x" + "12" * 20)); assert a and not err
@@ -1126,13 +1142,26 @@ def test_polylive():
     def boom(acct): raise RuntimeError(f"403 blocked key={K} 0x{K}")
     pl.drop(); r = pl.test(a, make=boom); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
     f = Fake(R(ok=True, status="matched", making_amount="3", taking_amount="3.3", order_id="o1"))
-    r = run(f); assert r == dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1"), r
+    r = run(f); assert r == dict(ok=True, spent=3.0, shares=3.3, price=0.9091, order_id="o1", asset="P2"), r
     assert f.sent == [dict(asset_id="P2", side="BUY", amount="3.00", max_price="0.91", order_type="FOK")], f.sent   # 买"跌"用 Down 那一边；全部成交否则取消
     r = run(Fake(R(ok=False, code="fok_not_filled", message="x"))); assert not r["ok"] and "买不到" in r["error"] and not r.get("unsure")
     r = run(Fake(R(ok=False, code="not_enough_balance", message="x"))); assert "余额不够" in r["error"]
     r = run(Fake(R(ok=True, status="delayed", making_amount="0", taking_amount="0", order_id="o2"))); assert not r["ok"] and r["unsure"] and "o2" in r["error"], "没确认成交不能当成买到了"
     class TransportError(Exception): pass
     r = run(Fake(fail=TransportError(f"断了 {K}"))); assert not r["ok"] and r["unsure"] and K not in r["error"], "下单途中断线：不确定有没有成交"
+    # 领取：没填 Relayer Key 不领；填了就领；已经领过的不算失败；报错里不带 Key
+    class H:
+        def wait(self): return types.SimpleNamespace(transaction_hash="0xtx")
+    class FR(Fake):
+        def __init__(self, err=None): super().__init__(); self.err, self.red = err, []
+        def redeem_positions(self, position_id):
+            self.red.append(position_id)
+            if self.err: raise RuntimeError(self.err)
+            return H()
+    pl.drop(); assert not pl.redeem(a, "P2", make=lambda acct: FR())["ok"]
+    fr = FR(); pl.drop(); assert pl.redeem(ar, "P2", make=lambda acct: fr) == dict(ok=True, tx="0xtx") and fr.red == ["P2"]
+    pl.drop(); assert pl.redeem(ar, "P2", make=lambda acct: FR("Position has no balance to redeem"))["ok"]
+    pl.drop(); r = pl.redeem(ar, "P2", make=lambda acct: FR("bad rk-12345678")); assert not r["ok"] and "rk-12345678" not in r["error"]
     pl.drop()
     assert "requirements-live" in pl.NEED
     print("ok  Polymarket 账户：私钥不外传、文件权限、测试连接、下单（方向、限价、没成交、没确认、断线）—— 用的是假账户")

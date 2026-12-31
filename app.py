@@ -752,6 +752,21 @@ class App:
                         P["skips"].pop(str(rs), None)
                         changed = True
             changed |= await self._predict_official(run, P, mins, now)
+            # 实盘赢了的：自动领回余额（要填了 Relayer API Key；一轮只领一笔，不耽误下单）
+            due = thresh.to_claim(lb, now)
+            if due:
+                acct = acct or polylive.load(self.data_dir)
+                if acct and acct.get("relayer_key"):
+                    t = due[0]
+                    t["claim_t"], t["claim_n"] = now, t.get("claim_n", 0) + 1
+                    r = await run(polylive.redeem, acct, t["asset"])
+                    if r["ok"]:
+                        t["claimed"] = True
+                        t.pop("claim_err", None)
+                    else:
+                        t["claim_err"] = r["error"]
+                        log.warning("实盘领取没成（第 %s 次）：%s", t["claim_n"], r["error"])
+                    changed = True
         return changed
 
     async def api_thresh(self, req):
@@ -764,6 +779,7 @@ class App:
             out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
                           live=dict(thresh.summary(P.get("rev") or predict15.new_book(0.0)), last_skip=lsk[-1][1] if lsk else None,
                                     last_skip_round=int(lsk[-1][0]) if lsk else None, skipped=len(lsk),
+                                    claim_err=next((t["claim_err"] for t in (P.get("rev") or {}).get("trades", [])[::-1] if t.get("claim_err") and not t.get("claimed")), None),
                                     lost_24h=round(thresh.lost_24h(P.get("rev") or predict15.new_book(0.0), int(time.time() * 1000)), 2)))
         ok, warn = polylive.can_set(req, self.has_password)
         live = dict(ready=True, local=ok, warn=warn, account=polylive.public(polylive.load(self.data_dir)),

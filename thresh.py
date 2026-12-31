@@ -57,11 +57,17 @@ def live_open(lb, now, rs, L, side, p_start, p_now, slug, fill):
     """实盘成交后记账：stake 是实际花掉的钱（含手续费），shares 是实际到手的份数。"""
     lb["open"] = dict(round=rs, t=now, side=side, price=fill["price"], shares=fill["shares"], stake=fill["spent"], fee=0.0,
                       p_model=fill["price"], edge=0.0, p_start=p_start, p_entry=p_now, bg_start=p_start, px="bitget", slug=slug,
-                      order_id=fill.get("order_id"), move=round((p_now / p_start - 1) * 100, 4), k=round((now - rs) / p.M, 1),
+                      order_id=fill.get("order_id"), asset=fill.get("asset"), move=round((p_now / p_start - 1) * 100, 4), k=round((now - rs) / p.M, 1),
                       left=round((rs + L - now) / p.M, 1))
     lb["last_round"] = rs
     if lb["start_t"] is None:
         lb["start_t"] = now
+
+
+def to_claim(lb, now):
+    """赢了、还没领回余额、该再试一次的实盘记录（每笔最多试 12 次，间隔 2 分钟）。"""
+    return [t for t in lb["trades"][-200:] if t.get("win") and t.get("asset") and not t.get("claimed")
+            and t.get("claim_n", 0) < 12 and now - t.get("claim_t", 0) >= 120_000]
 
 
 def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE, fee_rate=None):
@@ -96,6 +102,7 @@ def summary(b):
     return dict(n=n, wins=sum(t["win"] for t in ts), pnl=round(cum, 2), avg_price=round(avg, 3) if n else None,
                 breakeven=round(cost, 3) if n else None, curve=curve[-3000:],
                 waiting=len(b.get("waiting", [])) + bool(b["open"]),
+                unclaimed=round(sum(t["shares"] for t in ts if t.get("win") and t.get("asset") and not t.get("claimed")), 2),
                 trades=[dict(round=t["round"], k=t["k"], move=t["move"], side=t["side"], price=t["price"], result=t["result"],
                              win=t["win"], pnl=t["pnl"], stake=t["stake"]) for t in ts[-40:][::-1]])
 

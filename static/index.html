@@ -323,9 +323,13 @@
               <input type="password" id="thKey" autocomplete="off" spellcheck="false" placeholder="64 位十六进制，可带 0x">
               <div id="thFunderBox"><div class="muted" style="margin-top:8px">Polymarket 账户地址</div>
                 <input type="text" id="thFunder" autocomplete="off" spellcheck="false" placeholder="0x 开头，个人资料页可复制"></div>
+              <div class="muted" style="margin-top:12px">自动领取赢的钱（可以不填）</div>
+              <input type="password" id="thRKey" autocomplete="off" spellcheck="false" placeholder="Relayer API Key">
+              <input type="text" id="thRAddr" autocomplete="off" spellcheck="false" placeholder="Relayer 的 Signer Address，0x 开头">
+              <div class="muted" style="font-size:12px;margin-top:4px">在 Polymarket 网站：Settings → API Keys → Relayer API Keys 里创建，会给出这两样。不填的话，赢的钱要到网站上手动点 Claim。</div>
               <div style="margin-top:10px"><button class="btn" id="thKeySave">保存账户</button></div>
             </div>
-            <div style="margin-top:10px"><button class="btn" id="thTest" style="display:none">测试连接</button> <button class="btn danger" id="thKeyDel" style="display:none">删除账户</button></div>
+            <div style="margin-top:10px"><button class="btn" id="thTest" style="display:none">测试连接</button> <button class="btn" id="thKeyEdit" style="display:none">重新填写</button> <button class="btn danger" id="thKeyDel" style="display:none">删除账户</button></div>
             <div id="thTestMsg" style="margin-top:8px"></div>
             <div style="margin-top:8px"><span id="thLive"></span></div></div></div>
       </div>
@@ -347,7 +351,7 @@
       <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
       <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
       <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
-      <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要到 Polymarket 网站上点"Claim"领取后才回到余额里。
+      <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要"领取"后才回到余额：账户里填了 Relayer API Key 就自动领，没填要到 Polymarket 网站上点"Claim"。
     </div>
   </section>
 
@@ -1295,19 +1299,20 @@ function fillThCfg() {
 let thEdit = false;
 function renderAcct() {
   const L = TH.live, a = L.account;
-  $("thAcct").innerHTML = (a.saved ? `账户：<b style="color:var(--ink)">已保存</b>（${esc(a.sig_name)}）` + (a.funder ? `<br>账户地址：<span style="font-family:var(--mono)">${esc(a.funder.slice(0, 8))}…${esc(a.funder.slice(-6))}</span>` : "") + `<br>私钥：已保存在这台电脑上，不显示`
+  $("thAcct").innerHTML = (a.saved ? `账户：<b style="color:var(--ink)">已保存</b>（${esc(a.sig_name)}）` + (a.funder ? `<br>账户地址：<span style="font-family:var(--mono)">${esc(a.funder.slice(0, 8))}…${esc(a.funder.slice(-6))}</span>` : "") + `<br>私钥：已保存，不显示<br>自动领取赢的钱：${a.auto_claim ? '<b class="pos">已开</b>' : '<b style="color:var(--ink)">没开</b>（要重新保存账户并填 Relayer API Key）'}`
     : `账户：<b style="color:var(--ink)">未设置</b>`) + (L.warn ? `<br><span class="neg">${esc(L.warn)}</span>` : "");
   $("thAcctForm").style.display = L.local && (!a.saved || thEdit) ? "block" : "none";
-  $("thTest").style.display = L.local && a.saved ? "" : "none"; $("thKeyDel").style.display = L.local && a.saved ? "" : "none";
+  $("thTest").style.display = L.local && a.saved ? "" : "none"; $("thKeyDel").style.display = L.local && a.saved ? "" : "none"; $("thKeyEdit").style.display = L.local && a.saved ? "" : "none";
   $("thFunderBox").style.display = $("thSig").value === "0" ? "none" : "block";
   $("thModeLive").disabled = !a.saved; $("thLivePill").textContent = a.saved ? "" : "先保存账户"; $("thLivePill").style.display = a.saved ? "none" : "";
 }
 $("thSig").onchange = renderAcct;
+$("thKeyEdit").onclick = () => { thEdit = !thEdit; renderAcct(); };
 const livePost = (p, b) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
 $("thKeySave").onclick = async () => {
   try {
-    const r = await livePost("/api/live/account", { key: $("thKey").value, funder: $("thFunder").value, sig: +$("thSig").value });
-    TH.live.account = r.account; $("thKey").value = ""; thEdit = false; renderAcct();
+    const r = await livePost("/api/live/account", { key: $("thKey").value, funder: $("thFunder").value, sig: +$("thSig").value, relayer_key: $("thRKey").value, relayer_addr: $("thRAddr").value });
+    TH.live.account = r.account; $("thKey").value = ""; $("thRKey").value = ""; thEdit = false; renderAcct();
     $("thTestMsg").innerHTML = '<span class="pos">✓ 账户已保存。点"测试连接"验证一下。</span>';
   } catch (e) { $("thTestMsg").innerHTML = '<span class="neg">' + esc(e.message) + '</span>'; }
 };
@@ -1374,6 +1379,8 @@ function renderTh() {
           return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#f5b83d">实盘</b>${LV.on && LV.periods[m] ? "" : "（已关）"}：` +
             (l.n ? `${l.n} 笔，赢 ${l.wins} 笔，<b class="${cls(l.pnl)}">${fmt(l.pnl, 2, true)} U</b>` : "还没有结算的") + (l.waiting ? `，${l.waiting} 笔在等结果` : "") +
             (l.lost_24h >= LV.day_stop ? `<br><span class="neg">24 小时已亏 ${fmt(l.lost_24h, 2)} U，到上限，暂停买入</span>` : "") +
+            (l.unclaimed ? `<br><span class="muted">还有 ${fmt(l.unclaimed, 2)} U 赢的钱没回到余额${TH.live.account.auto_claim ? "，正在自动领取" : "，要到 Polymarket 网站点 Claim"}</span>` : "") +
+            (l.claim_err ? `<br><span class="neg">自动领取没成：${esc(l.claim_err)}</span>` : "") +
             (l.last_skip ? `<br><span class="muted">最近一次没买成（${dtm(l.last_skip_round)}）：${esc(l.last_skip)}</span>` : "") + `</div>`; })()}${sk ? `<br><span class="muted">触发了但没买：${esc(sk)}</span>` : ""}${err ? `<br><span class="neg">${esc(err)}</span>` : ""}</div></div>`;
   }).join("");
   const tot = P.reduce((a, [m]) => a + B[m].n, 0), pnl = P.reduce((a, [m]) => a + B[m].pnl, 0);
