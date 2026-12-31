@@ -307,8 +307,19 @@
           <label style="display:block;margin:5px 0"><input type="radio" name="thMode" checked> 模拟（现在用的）</label>
           <label style="display:block;margin:5px 0;opacity:.55"><input type="radio" name="thMode" disabled> 实盘 · Polymarket <span class="pill bad">未接通</span></label>
           <div style="margin-top:10px;padding:10px 12px;border:1px dashed var(--axis);border-radius:8px;font-size:12.5px;line-height:1.8;color:var(--ink-2)">
-            账户：<b style="color:var(--ink)">未连接</b><br>可用余额：—<br><span id="thLive"></span>
-            <br>接通后，账户密钥只从运行这台机器的环境变量读取，<b style="color:var(--ink)">不会在这个网页上填写或显示</b>。</div></div>
+            <div id="thAcct"></div>
+            <div id="thAcctForm" style="display:none;margin-top:8px">
+              <div class="muted">登录方式</div>
+              <select id="thSig"><option value="1">邮箱 / Google 登录的账户</option><option value="2">浏览器钱包登录的账户</option><option value="0">直接用钱包（资金就在这个钱包里）</option></select>
+              <div class="muted" style="margin-top:8px">私钥</div>
+              <input type="password" id="thKey" autocomplete="off" spellcheck="false" placeholder="64 位十六进制，可带 0x">
+              <div id="thFunderBox"><div class="muted" style="margin-top:8px">Polymarket 账户地址</div>
+                <input type="text" id="thFunder" autocomplete="off" spellcheck="false" placeholder="0x 开头，个人资料页可复制"></div>
+              <div style="margin-top:10px"><button class="btn" id="thKeySave">保存账户</button></div>
+            </div>
+            <div style="margin-top:10px"><button class="btn" id="thTest" style="display:none">测试连接</button> <button class="btn danger" id="thKeyDel" style="display:none">删除账户</button></div>
+            <div id="thTestMsg" style="margin-top:8px"></div>
+            <div style="margin-top:8px"><span id="thLive"></span></div></div></div>
       </div>
       <div style="margin-top:16px"><button class="btn primary" id="thSave">保存</button> <span class="msg" id="thMsg"></span></div>
     </div>
@@ -1262,8 +1273,40 @@ async function refreshTh(force) {
 }
 function fillThCfg() {
   const c = TH.cfg; for (const m of [5, 15, 60]) $("thOn" + m).checked = c.on[m];
-  $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note;
+  $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note; renderAcct();
 }
+let thEdit = false;
+function renderAcct() {
+  const L = TH.live, a = L.account;
+  $("thAcct").innerHTML = (a.saved ? `账户：<b style="color:var(--ink)">已保存</b>（${esc(a.sig_name)}）` + (a.funder ? `<br>账户地址：<span style="font-family:var(--mono)">${esc(a.funder.slice(0, 8))}…${esc(a.funder.slice(-6))}</span>` : "") + `<br>私钥：已保存在这台电脑上，不显示`
+    : `账户：<b style="color:var(--ink)">未设置</b>`) + (L.local ? "" : `<br><span class="neg">账户只能在运行程序的那台电脑上，用 http://127.0.0.1 打开页面来设置和测试。</span>`);
+  $("thAcctForm").style.display = L.local && (!a.saved || thEdit) ? "block" : "none";
+  $("thTest").style.display = L.local && a.saved ? "" : "none"; $("thKeyDel").style.display = L.local && a.saved ? "" : "none";
+  $("thFunderBox").style.display = $("thSig").value === "0" ? "none" : "block";
+}
+$("thSig").onchange = renderAcct;
+const livePost = (p, b) => api(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) });
+$("thKeySave").onclick = async () => {
+  try {
+    const r = await livePost("/api/live/account", { key: $("thKey").value, funder: $("thFunder").value, sig: +$("thSig").value });
+    TH.live.account = r.account; $("thKey").value = ""; thEdit = false; renderAcct();
+    $("thTestMsg").innerHTML = '<span class="pos">✓ 账户已保存。点"测试连接"验证一下。</span>';
+  } catch (e) { $("thTestMsg").innerHTML = '<span class="neg">' + esc(e.message) + '</span>'; }
+};
+$("thKeyDel").onclick = async () => {
+  if (!confirm("删除保存在这台电脑上的账户信息？")) return;
+  try { const r = await livePost("/api/live/account", { remove: true }); TH.live.account = r.account; renderAcct(); $("thTestMsg").textContent = "已删除。"; }
+  catch (e) { $("thTestMsg").innerHTML = '<span class="neg">' + esc(e.message) + '</span>'; }
+};
+$("thTest").onclick = async () => {
+  $("thTest").disabled = true; $("thTestMsg").textContent = "正在连接…";
+  try {
+    const r = await livePost("/api/live/test", {});
+    $("thTestMsg").innerHTML = r.ok ? `<span class="pos">✓ 连接成功</span><br>钱包地址：<span style="font-family:var(--mono)">${esc(r.address)}</span><br>可用余额：<b style="color:var(--ink)">${fmt(r.balance, 2)} USDC</b>`
+      : `<span class="neg">✗ 连接失败</span><br>${esc(r.error)}`;
+  } catch (e) { $("thTestMsg").innerHTML = '<span class="neg">✗ ' + esc(e.message) + '</span>'; }
+  $("thTest").disabled = false;
+};
 $("thCfgBtn").onclick = () => { const on = $("thCfg").style.display === "none"; $("thCfg").style.display = on ? "block" : "none"; if (on && TH) { fillThCfg(); $("thMsg").textContent = ""; } };
 $("thSave").onclick = async () => {
   const stake = +$("thStake").value, stop = +$("thStop").value;

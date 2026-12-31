@@ -32,6 +32,7 @@ import predict15
 import sentiment
 import stocks
 import thresh
+import polylive
 import collector
 import dual1h
 import funding_diff
@@ -737,7 +738,8 @@ class App:
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
             out[m] = dict(thresh.summary(P["book"]), th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why)
-        live = dict(ready=False, connected=False, note="实盘下单还没有接通：现在所有买入都是模拟的，不会动用任何账户里的钱。")
+        live = dict(ready=False, local=polylive.is_local(req), account=polylive.public(polylive.load(self.data_dir)),
+                    note="实盘下单还没有接通：现在所有买入都是模拟的，不会动用任何账户里的钱。")
         return web.json_response(dict(books=out, cfg=self.thresh_cfg, live=live, mode="demo" if self.args.demo else "live", now=int(time.time() * 1000)))
 
     async def api_thresh_config(self, req):
@@ -749,6 +751,32 @@ class App:
         self.thresh_cfg = thresh.clean_cfg(dict(on=d.get("on"), stake=d.get("stake"), day_stop=d.get("day_stop")) if isinstance(d, dict) else {})
         self._thresh_save()
         return web.json_response(dict(ok=True, cfg=self.thresh_cfg))
+
+    async def api_live_account(self, req):
+        """保存 / 删除 Polymarket 账户。只接受这台电脑自己用 127.0.0.1 打开的页面；私钥不会被任何接口发回。"""
+        if not polylive.is_local(req):
+            return web.json_response(dict(error="只能在运行程序的这台电脑上，用 http://127.0.0.1 打开页面来设置"), status=403)
+        try:
+            d = await req.json()
+        except ValueError:
+            return web.json_response(dict(error="格式不对"), status=400)
+        if isinstance(d, dict) and d.get("remove"):
+            polylive.remove(self.data_dir)
+            return web.json_response(dict(ok=True, account=polylive.public(None)))
+        acct, err = polylive.clean(d)
+        if err:
+            return web.json_response(dict(error=err), status=400)
+        polylive.save(self.data_dir, acct)
+        return web.json_response(dict(ok=True, account=polylive.public(acct)))
+
+    async def api_live_test(self, req):
+        """测试连接：登录一次、读余额。不下单。"""
+        if not polylive.is_local(req):
+            return web.json_response(dict(error="只能在运行程序的这台电脑上，用 http://127.0.0.1 打开页面来测试"), status=403)
+        acct = polylive.load(self.data_dir)
+        if not acct:
+            return web.json_response(dict(error="还没有保存账户"), status=400)
+        return web.json_response(await asyncio.get_running_loop().run_in_executor(None, polylive.test, acct))
 
     async def api_dual1h(self, req):
         now, out = int(time.time() * 1000), {}
@@ -1080,6 +1108,8 @@ def main():
         web.get("/api/config", a.api_config_get),
         web.post("/api/config", a.api_config_post),
         web.post("/api/thresh/config", a.api_thresh_config),
+        web.post("/api/live/account", a.api_live_account),
+        web.post("/api/live/test", a.api_live_test),
         web.get("/api/backtest", a.api_backtest_get),
         web.post("/api/backtest", a.api_backtest_post),
         web.post("/api/paper/reset", a.reset_paper),

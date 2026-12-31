@@ -1033,6 +1033,46 @@ def test_thresh():
     print("ok  涨跌跟随：门槛、买不了的原因、每场一笔、三个周期各记各的、官方结算")
 
 
+def test_polylive():
+    import json
+    import stat
+    import tempfile
+    import types
+    import polylive as pl
+    K = "ab" * 32
+    req = lambda remote="127.0.0.1", **h: types.SimpleNamespace(remote=remote, headers=dict({"Host": "127.0.0.1:8080"}, **h))
+    assert pl.is_local(req()) and pl.is_local(req(Host="localhost:8080")) and pl.is_local(req("::1", Host="[::1]:8080"))
+    assert not pl.is_local(req("10.0.0.5")), "别的电脑"
+    assert not pl.is_local(req(**{"X-Forwarded-For": "1.2.3.4"})) and not pl.is_local(req(**{"X-Real-IP": "1.2.3.4"})), "经过 nginx 转发"
+    assert not pl.is_local(req(Host="548980.online")) and not pl.is_local(req(Host="192.168.1.5:8080")), "用域名或局域网地址打开"
+    assert pl.clean(dict(key="0x" + K.upper(), sig=0, funder="乱填"))[0] == dict(key="0x" + K, sig=0, funder="")
+    assert pl.clean(dict(key=K[:-1], sig=0))[0] is None and pl.clean(dict(key=K, sig=7))[0] is None and pl.clean("x")[0] is None
+    assert pl.clean(dict(key=K, sig=1))[0] is None, "邮箱登录必须填账户地址"
+    a, err = pl.clean(dict(key=K, sig=1, funder="0x" + "12" * 20)); assert a and not err
+    with tempfile.TemporaryDirectory() as d:
+        assert pl.load(d) is None and pl.public(pl.load(d)) == dict(saved=False)
+        pl.save(d, a)
+        assert stat.S_IMODE(os.stat(pl.path(d)).st_mode) == 0o600, "只有自己能读"
+        assert pl.load(d) == a and K not in json.dumps(pl.public(pl.load(d))), "给页面看的内容里没有私钥"
+        pl.remove(d); pl.remove(d); assert pl.load(d) is None
+    class Fake:
+        def __init__(self, fail=None): self.fail = fail
+        def get_address(self): return "0xabc"
+        def create_or_derive_api_creds(self):
+            if self.fail: raise RuntimeError(f"403 blocked key={K} 0x{K}")
+            return "creds"
+        def set_api_creds(self, c): assert c == "creds"
+        def get_balance_allowance(self, params): return dict(balance="12345678")
+    try:
+        import py_clob_client  # noqa: F401
+        r = pl.test(a, lambda: Fake()); assert r == dict(ok=True, address="0xabc", account=a["funder"], balance=12.35), r
+        r = pl.test(a, lambda: Fake(True)); assert not r["ok"] and "登录 Polymarket" in r["error"] and K not in r["error"], r
+        print("ok  Polymarket 账户：只能本机设置、私钥不外传、文件权限、测试连接（用假账户）")
+    except ImportError:
+        assert "requirements-live" in pl.test(a)["error"]
+        print("ok  Polymarket 账户：只能本机设置、私钥不外传、文件权限（没装官方组件，测试连接只检查了提示）")
+
+
 def test_dual1h():
     import copy
     import json
@@ -1090,6 +1130,7 @@ if __name__ == "__main__":
     test_predict15()
     test_dual1h()
     test_thresh()
+    test_polylive()
     test_chainlink()
     test_predict60()
     print("全部通过")

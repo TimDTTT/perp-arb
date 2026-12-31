@@ -146,6 +146,7 @@ sudo systemctl restart perp-arb
 | `chainlink.py` | 读 Chainlink BTC/USD 实时价格（官方判输赢的来源），给涨跌预测模型当开场价和现价；读不到就退回 Bitget |
 | `predict15.py` | BTC 15 分钟涨跌预测模拟盘 |
 | `thresh.py` | 涨跌跟随模拟盘 |
+| `polylive.py` | Polymarket 账户的保存和"测试连接"（不下单）。只能在本机用 http://127.0.0.1 设置；私钥存在 `data/polymarket.account.json`，不进 git。需要 `pip install -r requirements-live.txt` |
 | `dual1h.py` | 双指标 1 小时模拟盘 |
 | `alerts.py` | 微信提醒（Server酱 / PushPlus / 企业微信） |
 | `static/index.html` | 网页界面 |
