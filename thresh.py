@@ -166,7 +166,7 @@ def summary(b):
                 breakeven=round(cost, 3) if n else None, curve=curve[-3000:],
                 waiting=len(b.get("waiting", [])) + bool(b["open"]),
                 unclaimed=round(sum(t["shares"] for t in ts if t.get("win") and t.get("asset") and not t.get("claimed")), 2),
-                trades=[dict(round=t["round"], k=t["k"], move=t["move"], side=t["side"], price=t["price"], result=t["result"],
+                trades=[dict(round=t["round"], side=t["side"], price=t["price"], result=t["result"],
                              win=t["win"], pnl=t["pnl"], stake=t["stake"]) for t in ts[-40:][::-1]])
 
 

@@ -177,7 +177,7 @@
 <header>
   <h1><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="7" fill="none" stroke="#38bdf8" stroke-opacity=".7"/><path d="M5 16 L10 11 L14 14 L21 7" fill="none" stroke="#0fa5c4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 19 L10 17 L14 19 L21 15" fill="none" stroke="#f0457a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/></svg>套利工作台<small>OKX × Bitget</small></h1>
   <nav id="nav">
-    <button data-t="th" class="on">涨跌跟随</button>
+    <button data-t="th" class="on">BTC 涨跌</button>
     <button data-t="breakout">放量突破</button>
     <button data-t="senti">BTC 情绪</button>
     <button data-t="dual">双指标 1h</button>
@@ -345,11 +345,10 @@
       <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>花了<span class="s">U</span></th><th>成交价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
       <tbody id="thLiveTr"></tbody></table></details>
     <details class="card tablebox"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">模拟记录 <span class="s" id="thCnt" style="font-weight:400"></span></summary><table>
-      <thead><tr><th>场次</th><th class="l">周期</th><th>第几分钟买的</th><th>当时涨跌</th><th class="l">买</th><th>票价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
+      <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>票价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
       <tbody id="thTr"></tbody></table></details>
     <details class="card tablebox"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">规则说明</summary><div style="padding:0 14px 14px;color:var(--ink-2);font-size:12.5px;line-height:1.8">
-      <b style="color:var(--ink);font-weight:500">门槛：</b>5 分钟 0.083%，15 分钟 0.140%，1 小时 0.282%，都是这种周期平时的平均涨跌幅（币安 BTC 三个月实测）。开跑前定死，不调。
-      <br><b style="color:var(--ink);font-weight:500">怎么看：</b>这个方法胜率会很高，但票也很贵。<b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
+      <b style="color:var(--ink);font-weight:500">怎么看：</b><b style="color:var(--ink)">只看一件事：胜率有没有高过"保本需要"。</b>高过才赚，低于就亏。
       <br><b style="color:var(--ink);font-weight:500">票价：</b>读的是 Polymarket 公开盘口的真实卖价。价格用 Bitget BTCUSDT。
       <br><b style="color:var(--ink);font-weight:500">手续费：</b>按 Polymarket 官方公式算（份数 × 费率 × 价格 × (1 − 价格)；5 分钟和 15 分钟费率 0.05，1 小时 0.01），大约是投入的 0.2%～1%。更早的模拟记录是按 1.5% 估的，偏高。
       <br><b style="color:var(--ink);font-weight:500">实盘：</b>开着的时候，模拟盘每买一笔，就用账户真的买一笔：只发"全部成交否则取消"的买单，成交价最多比看到的卖价高 1 分钱，每场最多一笔，拿到结束。赢了的钱要"领取"后才回到余额：账户里填了 Relayer API Key 就自动领，没填要到 Polymarket 网站上点"Claim"。
@@ -1363,7 +1362,7 @@ async function stopLive() {
 function renderTh() {
   if (!TH) return;
   const cf = TH.cfg, offs = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => !cf.on[m]).map(x => x[1]);
-  $("thSub").innerHTML = `一场之内，BTC 比开场价涨或跌超过平时的平均幅度，就买同方向的票，拿到这一场结束。每笔 <b style="color:var(--ink)">${fmt(cf.stake, cf.stake % 1 ? 2 : 0)} U</b>，按官方结果记账。` +
+  $("thSub").innerHTML = `每笔 <b style="color:var(--ink)">${fmt(cf.stake, cf.stake % 1 ? 2 : 0)} U</b>，按官方结果记账。` +
     (cf.live.on ? "" : `<b style="color:var(--ink)">只模拟，不下单。</b>`) + (cf.day_stop ? ` 24 小时亏损上限 ${fmt(cf.day_stop, 0)} U。` : "") + (offs.length ? ` <span class="neg">已关闭：${offs.join("、")}。</span>` : "");
   const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books, LV = cf.live;
   const ln = P.reduce((a, [m]) => a + B[m].live.n, 0), lpnl = P.reduce((a, [m]) => a + B[m].live.pnl, 0), lwait = P.reduce((a, [m]) => a + B[m].live.waiting, 0);
@@ -1375,7 +1374,7 @@ function renderTh() {
   $("thCards").innerHTML = P.map(([m, name, color]) => {
     const d = B[m], win = d.n ? d.wins / d.n : null, sk = Object.entries(d.skips || {}).map(([k, v]) => `${k} ${v} 场`).join("，");
     const err = Object.values(d.errors || {})[0];
-    return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? `涨跌超过 ${d.th}% 就跟` : "已关闭，不再买入"}</span></h2>
+    return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? "" : "已关闭，不再买入"}</span></h2>
       <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
       <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
         : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const f = d.flip; if (!f) return "";
@@ -1405,9 +1404,9 @@ function renderTh() {
   $("thCnt").textContent = `三个周期合在一起，最近 ${rows.length} 笔，点开查看`;
   $("thLiveTr").innerHTML = lrows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td class="l">${sd(t.side)}</td><td>${fmt(t.stake, 2)}</td><td>${fmt(t.price, 3)}</td>
       <td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td><td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("");
-  $("thTr").innerHTML = rows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td><td>${fmt(t.k, 1)}</td><td class="${cls(t.move)}">${fmt(t.move, 3, true)}%</td>
+  $("thTr").innerHTML = rows.map(([t, name, color]) => `<tr><td>${dtm(t.round)}</td><td class="l" style="color:${color}">${name}</td>
       <td class="l">${sd(t.side)}</td><td>${fmt(t.price, 2)}</td><td class="l">${t.result}${t.win ? ' <span class="pill hold">赢</span>' : ' <span class="pill bad">输</span>'}</td>
-      <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="8" class="empty">还没有结算的交易</td></tr>`;
+      <td class="${cls(t.pnl)}"><b>${fmt(t.pnl, 2, true)}</b></td></tr>`).join("") || `<tr><td colspan="6" class="empty">还没有结算的交易</td></tr>`;
 }
 
 async function refreshBacktest(reloadFrame) {
