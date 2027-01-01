@@ -800,7 +800,7 @@ class App:
             for v in P["skips"].values():
                 why[v] = why.get(v, 0) + 1
             lsk = list(P.get("lskips", {}).items())
-            out[m] = dict(thresh.summary(P["book"]), flip=thresh.flip_summary(P["flip"], P["book"]) if P.get("flip") else None, th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
+            out[m] = dict(thresh.summary(P["book"]), flip=thresh.flip_summary(P["flip"], P["book"]) if m in thresh.FLIP_MINS and P.get("flip") else None, th=round(thresh.TH[m] * 100, 3), now=P["now"], errors=P["errors"], skips=why,
                           live=dict(thresh.summary(P.get("rev") or predict15.new_book(0.0)), sim=thresh.same_rounds(P.get("rev") or predict15.new_book(0.0), P["book"]), last_skip=lsk[-1][1] if lsk else None,
                                     last_skip_round=int(lsk[-1][0]) if lsk else None, skipped=len(lsk),
                                     claim_err=next((t["claim_err"] for t in (P.get("rev") or {}).get("trades", [])[::-1] if t.get("claim_err") and not t.get("claimed")), None),

@@ -93,7 +93,7 @@ def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE, fee_rate=None):
 
 
 # ---------------------------------------------------------------- 反手版（只模拟，用来和"不反手"对比）
-FLIP_MINS = (5, 60)                                              # 5 分钟和 1 小时各有一个反手版
+FLIP_MINS = ()                                                   # 反手版已停用（5 分钟实测 171 笔，比不反手少赚）；代码留着备查
 
 
 def flip_follow(fb, o):

@@ -1039,6 +1039,7 @@ def test_thresh():
         async def run(f, *a):
             return f(*a)
         return await s._thresh_step(run)
+    keep_flip, th.FLIP_MINS = th.FLIP_MINS, (5,)           # 反手版平时是停用的，这里打开来测
     async def go():
         B = {m: s.thresh[m]["book"] for m in th.TH}
         await step(1); assert not any(b["open"] for b in B.values())
@@ -1101,6 +1102,7 @@ def test_thresh():
         appmod.time = keep_time
         polylive.load, polylive.buy = keep_live
         polylive.redeem = keep_redeem
+        th.FLIP_MINS = keep_flip
         for n, f in keep.items():
             setattr(p, n, f)
     d = th.summary(th.demo(5))
