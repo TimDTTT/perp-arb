@@ -30,11 +30,12 @@ def clean_cfg(d):
     num = lambda v, lo, hi, dv: min(hi, max(lo, float(v))) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else dv
     lv = d.get("live") if isinstance(d.get("live"), dict) else {}
     lon = lv.get("periods") if isinstance(lv.get("periods"), dict) else {}
+    lst = lv.get("stakes") if isinstance(lv.get("stakes"), dict) else {}      # 每个周期各自的实盘金额；旧设置只有一个 stake，三个周期都用它
     return dict(on={str(m): bool(on.get(str(m), True)) for m in TH}, stake=round(num(d.get("stake"), 1, 500, STAKE), 2),
                 day_stop=round(num(d.get("day_stop"), 0, 100000, 0), 2),
                 # 实盘：默认关；每笔 1～50 U；24 小时亏损上限必须有（1～1000 U）
                 live=dict(on=lv.get("on") is True, periods={str(m): bool(lon.get(str(m), False)) for m in TH},
-                          stake=round(num(lv.get("stake"), 1, 50, LIVE_STAKE), 2), day_stop=round(num(lv.get("day_stop"), 1, 1000, LIVE_STOP), 2)))
+                          stakes={str(m): round(num(lst.get(str(m), lv.get("stake")), 1, 50, LIVE_STAKE), 2) for m in TH}, day_stop=round(num(lv.get("day_stop"), 1, 1000, LIVE_STOP), 2)))
 
 
 def lost_24h(b, now):

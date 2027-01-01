@@ -308,12 +308,13 @@
           <label style="display:block;margin:5px 0"><input type="radio" name="thMode" id="thModeSim" checked> 只模拟</label>
           <label style="display:block;margin:5px 0"><input type="radio" name="thMode" id="thModeLive"> 模拟 + 实盘 · Polymarket <span class="pill bad" id="thLivePill"></span></label>
           <div id="thLiveSet" style="margin:8px 0 4px;padding:10px 12px;border:1px solid var(--axis);border-radius:8px;font-size:12.5px">
-            <div class="muted">实盘交易哪些周期</div>
-            <label style="margin-right:12px"><input type="checkbox" id="thL5"> 5 分钟</label><label style="margin-right:12px"><input type="checkbox" id="thL15"> 15 分钟</label><label><input type="checkbox" id="thL60"> 1 小时</label>
-            <div style="display:flex;gap:14px;margin-top:8px">
-              <div><div class="muted">实盘每笔（U，1～50）</div><input type="number" id="thLStake" min="1" max="50" step="1" style="width:110px"></div>
-              <div><div class="muted">实盘 24 小时亏损上限（U）</div><input type="number" id="thLStop" min="1" max="1000" step="1" style="width:110px"></div>
+            <div class="muted">实盘交易哪些周期，每笔多少（U，1～50）</div>
+            <div style="display:grid;grid-template-columns:auto 90px;gap:6px 12px;align-items:center;margin-top:6px;width:max-content">
+              <label><input type="checkbox" id="thL5"> 5 分钟</label><input type="number" id="thLS5" min="1" max="50" step="1">
+              <label><input type="checkbox" id="thL15"> 15 分钟</label><input type="number" id="thLS15" min="1" max="50" step="1">
+              <label><input type="checkbox" id="thL60"> 1 小时</label><input type="number" id="thLS60" min="1" max="50" step="1">
             </div>
+            <div style="margin-top:8px"><div class="muted">实盘 24 小时亏损上限（U，每个周期分开算）</div><input type="number" id="thLStop" min="1" max="1000" step="1" style="width:110px"></div>
           </div>
           <div style="margin-top:10px;padding:10px 12px;border:1px dashed var(--axis);border-radius:8px;font-size:12.5px;line-height:1.8;color:var(--ink-2)">
             <div id="thAcct"></div>
@@ -1292,8 +1293,8 @@ async function refreshTh(force) {
 function fillThCfg() {
   const c = TH.cfg; for (const m of [5, 15, 60]) $("thOn" + m).checked = c.on[m];
   $("thStake").value = c.stake; $("thStop").value = c.day_stop; $("thLive").textContent = TH.live.note;
-  const lv = c.live; for (const m of [5, 15, 60]) $("thL" + m).checked = lv.periods[m];
-  $("thLStake").value = lv.stake; $("thLStop").value = lv.day_stop; $("thModeLive").checked = lv.on; $("thModeSim").checked = !lv.on;
+  const lv = c.live; for (const m of [5, 15, 60]) { $("thL" + m).checked = lv.periods[m]; $("thLS" + m).value = lv.stakes[m]; }
+  $("thLStop").value = lv.day_stop; $("thModeLive").checked = lv.on; $("thModeSim").checked = !lv.on;
   renderAcct();
 }
 let thEdit = false;
@@ -1336,18 +1337,18 @@ $("thSave").onclick = async () => {
   const stake = +$("thStake").value, stop = +$("thStop").value;
   if (!(stake >= 1 && stake <= 500)) { $("thMsg").innerHTML = '<span class="neg">每笔金额要在 1 到 500 之间</span>'; return; }
   if (!(stop >= 0)) { $("thMsg").innerHTML = '<span class="neg">亏损上限不能是负数</span>'; return; }
-  const lon = $("thModeLive").checked, ls = +$("thLStake").value, lstop = +$("thLStop").value, lp = { 5: $("thL5").checked, 15: $("thL15").checked, 60: $("thL60").checked };
+  const lon = $("thModeLive").checked, ls = { 5: +$("thLS5").value, 15: +$("thLS15").value, 60: +$("thLS60").value }, lstop = +$("thLStop").value, lp = { 5: $("thL5").checked, 15: $("thL15").checked, 60: $("thL60").checked };
   if (lon) {
-    if (!(ls >= 1 && ls <= 50)) { $("thMsg").innerHTML = '<span class="neg">实盘每笔金额要在 1 到 50 之间</span>'; return; }
+    if ([5, 15, 60].some(m => lp[m] && !(ls[m] >= 1 && ls[m] <= 50))) { $("thMsg").innerHTML = '<span class="neg">实盘每笔金额要在 1 到 50 之间</span>'; return; }
     if (!(lstop >= 1)) { $("thMsg").innerHTML = '<span class="neg">实盘必须设 24 小时亏损上限（至少 1 U）</span>'; return; }
     if (!lp[5] && !lp[15] && !lp[60]) { $("thMsg").innerHTML = '<span class="neg">实盘至少要勾一个周期</span>'; return; }
-    const names = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => lp[m]).map(x => x[1]).join("、");
-    if (!TH.cfg.live.on && !confirm(`确定开启实盘？\n\n周期：${names}\n每笔：${ls} U（真钱）\n24 小时亏到 ${lstop} U 自动停\n\n开启后，每次出信号都会用账户里的钱真的买入。`)) return;
+    const names = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => lp[m]).map(([m, n]) => `${n} 每笔 ${ls[m]} U`).join("\n");
+    if (!TH.cfg.live.on && !confirm(`确定开启实盘？（真钱）\n\n${names}\n\n每个周期 24 小时亏到 ${lstop} U 自动停\n\n开启后，每次出信号都会用账户里的钱真的买入。`)) return;
   }
   try {
     const r = await api("/api/thresh/config", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ on: { 5: $("thOn5").checked, 15: $("thOn15").checked, 60: $("thOn60").checked }, stake, day_stop: stop,
-        live: { on: lon, periods: lp, stake: ls, day_stop: lstop } }) });
+        live: { on: lon, periods: lp, stakes: ls, day_stop: lstop } }) });
     TH.cfg = r.cfg; fillThCfg(); renderTh(); $("thMsg").innerHTML = '<span class="pos">✓ 已保存</span>';
     setTimeout(() => { $("thCfg").style.display = "none"; }, 900);
   } catch (e) { $("thMsg").innerHTML = '<span class="neg">没保存上：' + esc(e.message) + '</span>'; }
@@ -1367,7 +1368,7 @@ function renderTh() {
   const P = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]], B = TH.books, LV = cf.live;
   const ln = P.reduce((a, [m]) => a + B[m].live.n, 0), lpnl = P.reduce((a, [m]) => a + B[m].live.pnl, 0), lwait = P.reduce((a, [m]) => a + B[m].live.waiting, 0);
   $("thLiveBar").style.display = LV.on || ln || lwait ? "block" : "none";
-  $("thLiveBar").innerHTML = (LV.on ? `<b style="color:#f5b83d">● 实盘开着</b>：${P.filter(([m]) => LV.periods[m]).map(x => x[1]).join("、")}，每笔 <b>${fmt(LV.stake, LV.stake % 1 ? 2 : 0)} U</b> 真钱，24 小时亏到 ${fmt(LV.day_stop, 0)} U 自动停。 <button class="btn danger" onclick="stopLive()" style="margin-left:8px">立即停止实盘</button>`
+  $("thLiveBar").innerHTML = (LV.on ? `<b style="color:#f5b83d">● 实盘开着</b>：${P.filter(([m]) => LV.periods[m]).map(([m, n]) => `${n} 每笔 <b>${fmt(LV.stakes[m], LV.stakes[m] % 1 ? 2 : 0)} U</b>`).join("，")}（真钱），每个周期 24 小时亏到 ${fmt(LV.day_stop, 0)} U 自动停。 <button class="btn danger" onclick="stopLive()" style="margin-left:8px">立即停止实盘</button>`
       : `<b>实盘已关闭</b>，现在只模拟。`) +
     `<br>实盘累计：<b>${ln}</b> 笔，<b class="${cls(lpnl)}">${fmt(lpnl, 2, true)} U</b>` + (lwait ? `，${lwait} 笔在等结果` : "") + `。已经买入的会拿到这一场结束。`;
   const sd = s => `<b class="${s === "up" ? "pos" : "neg"}">${s === "up" ? "涨" : "跌"}</b>`;

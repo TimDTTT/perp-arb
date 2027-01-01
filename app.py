@@ -772,7 +772,7 @@ class App:
                             lwhy = thresh.live_ready(lb, now, rs, lv, mins) if not why else ""
                             if lwhy is None:                       # 模拟买了，实盘也开着：真的下单
                                 lb["last_round"] = rs              # 先记下"这一场试过了"，不管成不成都不再重复下单
-                                fill = await run(polylive.buy, acct, mkt["slug"], side, lv["stake"], min(0.98, mkt[side][0] + 0.01))
+                                fill = await run(polylive.buy, acct, mkt["slug"], side, lv["stakes"][str(mins)], min(0.98, mkt[side][0] + 0.01))
                                 if fill["ok"]:
                                     thresh.live_open(lb, now, rs, L, side, p_start, p_now, mkt["slug"], fill)
                                 else:
@@ -835,7 +835,7 @@ class App:
         if new["live"]["on"] and not polylive.load(self.data_dir):
             return web.json_response(dict(error="还没有保存 Polymarket 账户，不能开实盘"), status=400)
         if new["live"]["on"] != self.thresh_cfg["live"]["on"]:
-            log.warning("实盘%s（每笔 %s U，24 小时亏损上限 %s U）", "开启" if new["live"]["on"] else "关闭", new["live"]["stake"], new["live"]["day_stop"])
+            log.warning("实盘%s（每笔 %s U，24 小时亏损上限 %s U）", "开启" if new["live"]["on"] else "关闭", new["live"]["stakes"], new["live"]["day_stop"])
         self.thresh_cfg = new
         self._thresh_save()
         return web.json_response(dict(ok=True, cfg=self.thresh_cfg))

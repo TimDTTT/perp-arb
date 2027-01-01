@@ -989,9 +989,10 @@ def test_thresh():
     assert abs(b3["open"]["fee"] - 0.5) < 1e-9 and abs(b3["open"]["shares"] - 61.875) < 1e-6
     # 实盘设置：默认关、金额和亏损上限有范围
     lv = th.clean_cfg({})["live"]
-    assert lv == dict(on=False, periods={"5": False, "15": False, "60": False}, stake=5, day_stop=10)
+    assert lv == dict(on=False, periods={"5": False, "15": False, "60": False}, stakes={"5": 5, "15": 5, "60": 5}, day_stop=10)
     lv = th.clean_cfg(dict(live=dict(on="yes", stake=9999, day_stop=0, periods={"5": True})))["live"]
-    assert lv["on"] is False and lv["stake"] == 50 and lv["day_stop"] == 1 and lv["periods"] == {"5": True, "15": False, "60": False}, "on 必须是 true 才算开"
+    assert lv["on"] is False and lv["stakes"] == {"5": 50, "15": 50, "60": 50} and lv["day_stop"] == 1 and lv["periods"] == {"5": True, "15": False, "60": False}, "on 必须是 true 才算开"
+    assert th.clean_cfg(dict(live=dict(stake=4, stakes={"5": 2, "60": 99})))["live"]["stakes"] == {"5": 2, "15": 4, "60": 50}, "各周期各自的金额；没写的用旧的统一金额"
     lv = th.clean_cfg(dict(live=dict(on=True, stake=2, day_stop=3, periods={"5": True})))["live"]
     lb = p.new_book(0.0)
     assert th.live_ready(lb, rs, rs, lv, 5) is None and th.live_ready(lb, rs, rs, lv, 15) == "" and th.live_ready(lb, rs, rs, dict(lv, on=False), 5) == ""
