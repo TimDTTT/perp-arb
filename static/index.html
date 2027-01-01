@@ -1377,7 +1377,11 @@ function renderTh() {
     return `<div class="card panel" style="border-top:3px solid ${color};margin:0"><h2 style="color:${color}">${name}<span class="s">${TH.cfg.on[m] ? "" : "已关闭，不再买入"}</span></h2>
       <div style="font:600 32px var(--mono);margin:8px 0 10px" class="${d.n ? cls(d.pnl) : "muted"}">${d.n ? fmt(d.pnl, 2, true) + " U" : "—"}</div>
       <div style="font-size:13px;color:var(--ink-2);line-height:1.9">${d.n ? `${d.n} 笔，赢 <b style="color:var(--ink)">${d.wins}</b> 笔<br>胜率 <b class="${win >= d.breakeven ? "pos" : "neg"}">${fmt(win * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(d.breakeven * 100, 1)}%</b><br>平均票价 ${fmt(d.avg_price, 2)}`
-        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const f = d.flip; if (!f) return "";
+        : "还没有结算的交易"}${d.waiting ? `<br>${d.waiting} 笔在等结果` : ""}${(() => { const a = d.alt; if (!a) return "";
+          const ar = a.n ? a.wins / a.n : 0, br = a.base_n ? a.base_wins / a.base_n : 0;
+          return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#3ad6a0">B 版</b>（只模拟，下单更多）` +
+            (a.n ? `<div style="font:600 32px var(--mono);margin:6px 0 8px" class="${cls(a.pnl)}">${fmt(a.pnl, 2, true)} U</div>${a.n} 笔，赢 <b style="color:var(--ink)">${a.wins}</b> 笔<br>胜率 <b class="${ar >= a.breakeven ? "pos" : "neg"}">${fmt(ar * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(a.breakeven * 100, 1)}%</b>` +
+              `<br><span class="muted">同一段时间现在的做法：${a.base_n} 笔，胜率 ${fmt(br * 100, 1)}%，${fmt(a.base_pnl, 2, true)} U</span>` : "：刚开始，还没有结算的") + (a.waiting ? `<br>${a.waiting} 笔在等结果` : "") + `</div>`; })()}${(() => { const f = d.flip; if (!f) return "";
           const diff = f.pnl - f.base_pnl;
           return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#3ad6a0">反手版</b>（只模拟）：方向错了就卖掉、买反方向<br>` +
             (f.n ? `${f.n} 笔，其中 ${f.flipped} 笔反手过（共 ${f.flips} 次）<br>反手：赢 ${f.wins} 笔，<b class="${cls(f.pnl)}">${fmt(f.pnl, 2, true)} U</b><br>同样这些场不反手：赢 ${f.base_wins} 笔，<b class="${cls(f.base_pnl)}">${fmt(f.base_pnl, 2, true)} U</b><br>` +

@@ -92,6 +92,20 @@ def enter(b, now, rs, L, side, p_start, p_now, mkt, stake=STAKE, fee_rate=None):
     return None
 
 
+# ---------------------------------------------------------------- B 版（只模拟）：门槛低 10%，和现在的做法并排比较
+ALT = 0.9
+
+
+def alt_summary(ab, b):
+    """B 版的结果，以及从 B 版开始记账那一场起，现在的做法的结果。"""
+    s = summary(ab)
+    ts = [t for t in ab["trades"] if t.get("src") == "官方"]
+    first = min((t["round"] for t in ts), default=None)
+    same = [t for t in b["trades"] if first is not None and t["round"] >= first and t.get("src") == "官方"]
+    return dict(n=s["n"], wins=s["wins"], pnl=s["pnl"], breakeven=s["breakeven"], waiting=s["waiting"], curve=s["curve"],
+                base_n=len(same), base_wins=sum(t["win"] for t in same), base_pnl=round(sum(t["pnl"] for t in same), 2))
+
+
 # ---------------------------------------------------------------- 反手版（只模拟，用来和"不反手"对比）
 FLIP_MINS = ()                                                   # 反手版已停用（5 分钟实测 171 笔，比不反手少赚）；代码留着备查
 
@@ -170,9 +184,9 @@ def summary(b):
                              win=t["win"], pnl=t["pnl"], stake=t["stake"]) for t in ts[-40:][::-1]])
 
 
-def demo(mins, seed=4, flip_book=None):
+def demo(mins, seed=4, flip_book=None, th_mult=1.0):
     """演示：假行情，假设票价 = 公式算的概率 + 1 分钱。flip_book：同时记一份"反手版"。"""
-    b, L, th = p.new_book(START), mins * p.M, TH[mins]
+    b, L, th = p.new_book(START), mins * p.M, TH[mins] * th_mult
     fb = flip_book
     cs = p.demo_candles(1440 * (3 if mins == 5 else 8 if mins == 15 else 14), seed + mins)
     idx = {c[0]: i for i, c in enumerate(cs)}

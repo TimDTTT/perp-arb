@@ -1043,11 +1043,15 @@ def test_thresh():
     async def go():
         B = {m: s.thresh[m]["book"] for m in th.TH}
         await step(1); assert not any(b["open"] for b in B.values())
+        px[0] = 100.078                                    # +0.078%：不够现在的门槛（0.083%），够 B 版的（低 10%）
+        await step(1.5); assert not B[5]["open"] and s.thresh[5]["alt"]["open"]["side"] == "up" and not s.thresh[15]["alt"]["open"]
         px[0] = 100.1                                      # +0.10%：只够 5 分钟的门槛
         assert await step(2) and B[5]["open"]["side"] == "up" and not B[15]["open"] and not B[60]["open"]
         px[0] = 100.2                                      # +0.20%：15 分钟也触发，1 小时还不够
         await step(3); assert B[15]["open"]["price"] == 0.9 and not B[60]["open"] and B[5]["open"]["move"] == 0.1
         # 反手版（只有 5 分钟有）：跟着主账本买；价格跌回开场价以下 → 卖掉买反方向；主账本不动
+        AB = s.thresh[5]["alt"]
+        assert AB["open"]["side"] == "up" and not s.thresh[60]["alt"]["open"], "B 版：5 分钟也买了"
         F = s.thresh[5]["flip"]
         assert F["open"]["side"] == "up" and F["open"]["shares"] == B[5]["open"]["shares"] and "flip" not in s.thresh[15] and qlog == []
         px[0] = 99.95
