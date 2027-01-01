@@ -1088,6 +1088,7 @@ def test_thresh():
         t = LB["trades"][0]
         assert t["src"] == "官方" and t["win"] and abs(t["pnl"] - 0.3) < 1e-9, "实盘按实际花的钱和到手的份数结算"
         assert th.summary(LB)["n"] == 1 and abs(th.summary(LB)["breakeven"] - 0.909) < 1e-9
+        sr = th.same_rounds(LB, B[5]); assert sr["n"] == 1 and sr["wins"] == 1 and 0.9 < sr["breakeven"] < 0.91, sr
         assert claims == [] and th.summary(LB)["unclaimed"] == 3.3, "没填 Relayer Key：不自动领，页面上提示没领"
         acct_live["relayer_key"] = "rk-12345678"
         await step(33); assert claims == ["P1"] and not t.get("claimed") and t["claim_err"] == "还没结算好"

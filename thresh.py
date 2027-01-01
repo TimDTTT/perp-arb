@@ -132,6 +132,14 @@ def flip(o, now, bid, ask, fee_rate):
     return None
 
 
+def same_rounds(lb, b):
+    """实盘买到的这些场次，模拟盘的结果：用来看实盘比模拟差在哪（胜率还是买入价）。"""
+    rounds = {t["round"] for t in lb["trades"] if t.get("src") == "官方"}
+    same = [t for t in b["trades"] if t["round"] in rounds and t.get("src") == "官方"]
+    n = len(same)
+    return dict(n=n, wins=sum(t["win"] for t in same), breakeven=round(sum(t["stake"] / t["shares"] for t in same) / n, 3) if n else None)
+
+
 def flip_summary(fb, b):
     """反手账本的结果，以及同样这些场次"不反手"的结果。"""
     ts = [t for t in fb["trades"] if t.get("src") == "官方"]

@@ -1385,7 +1385,8 @@ function renderTh() {
             (f.n ? `${f.n} 笔，其中 ${f.flipped} 笔反手过（共 ${f.flips} 次）<br>反手：赢 ${f.wins} 笔，<b class="${cls(f.pnl)}">${fmt(f.pnl, 2, true)} U</b><br>同样这些场不反手：赢 ${f.base_wins} 笔，<b class="${cls(f.base_pnl)}">${fmt(f.base_pnl, 2, true)} U</b><br>` +
               `反手比不反手 <b class="${cls(diff)}">${diff >= 0 ? "多赚" : "少赚"} ${fmt(Math.abs(diff), 2)} U</b>` : "刚开始，还没有结算的") + (f.waiting ? `<br>${f.waiting} 笔在等结果` : "") + `</div>`; })()}${(() => { const l = d.live; if (!(LV.on && LV.periods[m]) && !l.n && !l.waiting && !l.skipped) return "";
           return `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--axis)"><b style="color:#f5b83d">实盘</b>${LV.on && LV.periods[m] ? "" : "（已关）"}：` +
-            (l.n ? `${l.n} 笔，赢 ${l.wins} 笔，<b class="${cls(l.pnl)}">${fmt(l.pnl, 2, true)} U</b>` : "还没有结算的") + (l.waiting ? `，${l.waiting} 笔在等结果` : "") +
+            (l.n ? `${l.n} 笔，赢 ${l.wins} 笔，<b class="${cls(l.pnl)}">${fmt(l.pnl, 2, true)} U</b><br>胜率 <b class="${l.wins / l.n >= l.breakeven ? "pos" : "neg"}">${fmt(l.wins / l.n * 100, 1)}%</b> · 保本需要 <b style="color:var(--ink)">${fmt(l.breakeven * 100, 1)}%</b>` +
+              (l.sim && l.sim.n ? `<br><span class="muted">同样这些场模拟盘：胜率 ${fmt(l.sim.wins / l.sim.n * 100, 1)}%，保本需要 ${fmt(l.sim.breakeven * 100, 1)}%</span>` : "") : "还没有结算的") + (l.waiting ? `，${l.waiting} 笔在等结果` : "") +
             (l.lost_24h >= LV.day_stop ? `<br><span class="neg">24 小时已亏 ${fmt(l.lost_24h, 2)} U，到上限，暂停买入</span>` : "") +
             (l.unclaimed ? `<br><span class="muted">还有 ${fmt(l.unclaimed, 2)} U 赢的钱没回到余额${TH.live.account.auto_claim ? "，正在自动领取" : "，要到 Polymarket 网站点 Claim"}</span>` : "") +
             (l.claim_err ? `<br><span class="neg">自动领取没成：${esc(l.claim_err)}</span>` : "") +
