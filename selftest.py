@@ -1110,7 +1110,14 @@ def test_thresh():
         th.FLIP_MINS = keep_flip
         for n, f in keep.items():
             setattr(p, n, f)
+    # 按买入价分段：边界归上一段，各段加起来等于总数
+    tr = lambda price, win, stake=50: dict(price=price, win=win, stake=stake, shares=stake / price, pnl=stake / price - stake if win else -stake, src="官方")
+    bd = th.by_price([tr(0.69, False), tr(0.7, True), tr(0.79, False, 10), tr(0.8, True), tr(0.9, True), tr(0.98, True)])
+    assert [(x["n"], x["wins"]) for x in bd] == [(1, 0), (2, 1), (1, 1), (2, 2)], bd
+    assert abs(bd[1]["breakeven"] - 0.745) < 1e-9 and bd[1]["per10"] == round((50 / 0.7 - 50 - 10) / 60 * 10, 2) and bd[0]["pnl"] == -50
+    assert [x["n"] for x in th.by_price([])] == [0] * 4 and th.by_price([])[0]["breakeven"] is None
     d = th.summary(th.demo(5))
+    assert sum(x["n"] for x in d["bands"]) == d["n"] and sum(x["wins"] for x in d["bands"]) == d["wins"] and abs(sum(x["pnl"] for x in d["bands"]) - d["pnl"]) < 0.05
     assert d["n"] > 200 and 0.8 < d["wins"] / d["n"] < 0.97 and abs(d["wins"] / d["n"] - d["avg_price"]) < 0.06, d
     print("ok  涨跌跟随：门槛、每场一笔、官方结算、真实手续费、实盘（没开不下单、每场一笔、没买到不留持仓）、反手版（只模拟）")
 

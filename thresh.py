@@ -103,7 +103,7 @@ def alt_summary(ab, b):
     ts = [t for t in ab["trades"] if t.get("src") == "官方"]
     first = min((t["round"] for t in ts), default=None)
     same = [t for t in b["trades"] if first is not None and t["round"] >= first and t.get("src") == "官方"]
-    return dict(n=s["n"], wins=s["wins"], pnl=s["pnl"], breakeven=s["breakeven"], waiting=s["waiting"], curve=s["curve"],
+    return dict(n=s["n"], wins=s["wins"], pnl=s["pnl"], breakeven=s["breakeven"], waiting=s["waiting"], curve=s["curve"], bands=s["bands"],
                 base_n=len(same), base_wins=sum(t["win"] for t in same), base_pnl=round(sum(t["pnl"] for t in same), 2))
 
 
@@ -170,6 +170,22 @@ def flip_summary(fb, b):
                              pnl=t["pnl"]) for t in ts[-40:][::-1]])
 
 
+BANDS = ((0, 70), (70, 80), (80, 90), (90, 101))                # 买入价分段，单位是分；含下限、不含上限
+
+
+def by_price(ts):
+    """按买入价分段统计已结算的交易（只读账本，不影响下单）。没有交易的段也返回，n = 0。"""
+    out = []
+    for lo, hi in BANDS:
+        g = [t for t in ts if lo <= round(t["price"] * 100, 6) < hi]
+        n, staked = len(g), sum(t["stake"] for t in g)
+        pnl = sum(t["pnl"] for t in g)
+        out.append(dict(lo=lo, hi=hi, n=n, wins=sum(t["win"] for t in g), pnl=round(pnl, 2),
+                        breakeven=round(sum(t["stake"] / t["shares"] for t in g) / n, 3) if n else None,
+                        per10=round(pnl / staked * 10, 2) if staked else None))    # 每投 10 U 平均赚多少：每笔金额改过也能比
+    return out
+
+
 def summary(b):
     ts = [t for t in b["trades"] if t.get("src") == "官方"]
     n, cum, curve = len(ts), 0.0, []
@@ -178,7 +194,7 @@ def summary(b):
     avg = sum(t["price"] for t in ts) / n if n else None
     cost = sum(t["stake"] / t["shares"] for t in ts) / n if n else None      # 每份实际花了多少钱（含手续费）= 保本需要的胜率
     return dict(n=n, wins=sum(t["win"] for t in ts), pnl=round(cum, 2), avg_price=round(avg, 3) if n else None,
-                breakeven=round(cost, 3) if n else None, curve=curve[-3000:],
+                breakeven=round(cost, 3) if n else None, curve=curve[-3000:], bands=by_price(ts),
                 waiting=len(b.get("waiting", [])) + bool(b["open"]),
                 unclaimed=round(sum(t["shares"] for t in ts if t.get("win") and t.get("asset") and not t.get("claimed")), 2),
                 trades=[dict(round=t["round"], side=t["side"], price=t["price"], result=t["result"],

@@ -342,6 +342,11 @@
     <div class="tiles" id="thCards" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))"></div>
     <div class="card panel"><h2>累计盈亏<span class="s">三个周期各一个账本，U</span></h2>
       <div class="legend2"><span><i style="background:var(--series)"></i>5 分钟</span><span><i style="background:#f5b83d"></i>15 分钟</span><span><i style="background:#9864ff"></i>1 小时</span></div><div id="thCurve"></div></div>
+    <div class="card tablebox"><div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 14px">
+        <b style="font-weight:500">按买入价看盈亏</b><select id="thBandSel" style="width:auto;max-width:100%" aria-label="看哪个账本" onchange="renderThBands()"><option value="sim">原方案（模拟）</option><option value="alt">B 版（模拟）</option><option value="live">实盘</option></select></div>
+      <table><thead><tr><th class="l">周期</th><th class="l">买入价</th><th>笔数</th><th>胜率</th><th>保本需要</th><th>高出保本</th><th>每投 10 U 赚</th><th>合计盈亏<span class="s">U</span></th></tr></thead>
+      <tbody id="thBands"></tbody></table>
+      <div class="muted" style="padding:10px 14px;font-size:12px">灰色的是不到 50 笔的，输赢一两笔就会变，先别当真。</div></div>
     <details class="card tablebox" id="thLiveBox" style="display:none"><summary style="cursor:pointer;padding:12px 14px;font-weight:500;list-style-position:inside">实盘记录 <span class="s" id="thLiveCnt" style="font-weight:400"></span></summary><table>
       <thead><tr><th>场次</th><th class="l">周期</th><th class="l">买</th><th>花了<span class="s">U</span></th><th>成交价</th><th class="l">官方结果</th><th>盈亏<span class="s">U</span></th></tr></thead>
       <tbody id="thLiveTr"></tbody></table></details>
@@ -1360,8 +1365,21 @@ async function stopLive() {
     TH.cfg = r.cfg; fillThCfg(); renderTh();
   } catch (e) { alert("没停成：" + e.message + "\n请再点一次，或直接停掉程序。"); }
 }
+function renderThBands() {
+  if (!TH) return;
+  const which = $("thBandSel").value, nm = b => b.lo === 0 ? `${fmt(b.hi / 100, 2)} 以下` : b.hi > 100 ? `${fmt(b.lo / 100, 2)} 以上` : `${fmt(b.lo / 100, 2)}～${fmt(b.hi / 100, 2)}`;
+  $("thBands").innerHTML = [[5, "5 分钟", C.series], [15, "15 分钟", "#f5b83d"], [60, "1 小时", "#9864ff"]].flatMap(([m, name, color]) => {
+    const d = TH.books[m], k = which === "sim" ? d : d[which];
+    return ((k && k.bands) || []).filter(b => b.n).map(b => {
+      const gap = (b.wins / b.n - b.breakeven) * 100, few = b.n < 50, c = v => few ? "muted" : cls(v);
+      return `<tr${few ? ' class="muted"' : ""}><td class="l" style="color:${color}">${name}</td><td class="l">${nm(b)}</td><td>${b.n}</td><td>${fmt(b.wins / b.n * 100, 1)}%</td><td>${fmt(b.breakeven * 100, 1)}%</td>
+        <td class="${c(gap)}">${fmt(gap, 1, true)}</td><td class="${c(b.per10)}">${fmt(b.per10, 2, true)}</td><td class="${c(b.pnl)}"><b>${fmt(b.pnl, 2, true)}</b></td></tr>`;
+    });
+  }).join("") || `<tr><td colspan="8" class="empty">还没有结算的交易</td></tr>`;
+}
 function renderTh() {
   if (!TH) return;
+  renderThBands();
   const cf = TH.cfg, offs = [[5, "5 分钟"], [15, "15 分钟"], [60, "1 小时"]].filter(([m]) => !cf.on[m]).map(x => x[1]);
   $("thSub").innerHTML = `每笔 <b style="color:var(--ink)">${fmt(cf.stake, cf.stake % 1 ? 2 : 0)} U</b>，按官方结果记账。` +
     (cf.live.on ? "" : `<b style="color:var(--ink)">只模拟，不下单。</b>`) + (cf.day_stop ? ` 24 小时亏损上限 ${fmt(cf.day_stop, 0)} U。` : "") + (offs.length ? ` <span class="neg">已关闭：${offs.join("、")}。</span>` : "");
